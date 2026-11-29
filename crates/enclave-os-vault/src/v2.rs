@@ -654,6 +654,82 @@ pub fn tightening_rules(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, 
     Ok(tightened)
 }
 
+/// Whether `new` differs from `old` only by adding pinned wallet holders
+/// (wire formats §13.8): zero or more `Holder` principals appended to the
+/// managers, and some person rules gaining `Approvals` conditions at their end
+/// whose every slot holds a `Holder`. Nothing else changes, so the key only
+/// gains approvers: an owner may make this change even where `owner_can` does
+/// not list `Managers` or `Operations`. Returns the indices of the rules that
+/// gained a condition, or why it is not such an addition.
+pub fn holder_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
+    use crate::types::Principal;
+
+    // Everything but the operations and the managers: identical.
+    let strip = |p: &KeyPolicy| -> Result<serde_json::Value, String> {
+        let mut v = serde_json::to_value(p).map_err(|e| format!("serialise policy: {e}"))?;
+        if let Some(o) = v.as_object_mut() {
+            o.remove("operations");
+            if let Some(ps) = o.get_mut("principals").and_then(|ps| ps.as_object_mut()) {
+                ps.remove("managers");
+            }
+        }
+        Ok(v)
+    };
+    if strip(old)? != strip(new)? {
+        return Err("only the managers and the operation rules may change in a holder addition".into());
+    }
+    let (om, nm) = (&old.principals.managers, &new.principals.managers);
+    if nm.len() < om.len() || nm[..om.len()] != om[..] {
+        return Err("a holder addition keeps every manager, in order".into());
+    }
+    if !nm[om.len()..].iter().all(|p| matches!(p, Principal::Holder { .. })) {
+        return Err("a holder addition adds holders only".into());
+    }
+    let holder_slot = |r: &PrincipalRef| match r {
+        PrincipalRef::Manager(i) => matches!(nm.get(*i as usize), Some(Principal::Holder { .. })),
+        _ => false,
+    };
+    if old.operations.len() != new.operations.len() {
+        return Err("a holder addition keeps every rule, in order".into());
+    }
+    let mut added = Vec::new();
+    for (i, (o, n)) in old.operations.iter().zip(new.operations.iter()).enumerate() {
+        if o.ops != n.ops || o.principals != n.principals {
+            return Err(format!("rule {i}: a holder addition keeps its operations and principals"));
+        }
+        if o.requires == n.requires {
+            continue;
+        }
+        if n.requires.len() <= o.requires.len() || n.requires[..o.requires.len()] != o.requires[..] {
+            return Err(format!("rule {i}: a holder addition only appends conditions"));
+        }
+        for c in &n.requires[o.requires.len()..] {
+            match c {
+                Condition::Approvals { from, .. } if !from.is_empty() && from.iter().all(holder_slot) => {}
+                _ => {
+                    return Err(format!(
+                        "rule {i}: a holder addition may only append Approvals from holder slots"
+                    ))
+                }
+            }
+        }
+        let all_persons = !o.principals.is_empty()
+            && o.principals.iter().all(|p| {
+                matches!(p, PrincipalRef::Owner | PrincipalRef::Manager(_) | PrincipalRef::Auditor(_))
+            });
+        if !all_persons {
+            return Err(format!(
+                "rule {i} names an enclave: a phone approval would lock it out; split the rule first"
+            ));
+        }
+        added.push(i);
+    }
+    if added.is_empty() {
+        return Err("a holder addition adds an Approvals condition to at least one rule".into());
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -943,6 +1019,115 @@ mod tests {
         frozen["mutability"]["immutable"] = serde_json::json!(["Owner", "Operations"]);
         let new = tightened(&frozen);
         assert!(owner_update(&frozen, &new).is_err(), "frozen operations");
+    }
+
+    // ---- Formats §13.8: an owner may add pinned wallet holders ----
+
+    fn holder(c: char) -> serde_json::Value {
+        serde_json::json!({"Holder": {"holder_id": c.to_string().repeat(64)}})
+    }
+
+    fn approvals(slots: &[u32]) -> serde_json::Value {
+        let from: Vec<_> = slots.iter().map(|s| serde_json::json!({"Manager": s})).collect();
+        serde_json::json!({"Approvals": {"from": from, "min_distinct": 1, "distinct_from_proposer": false}})
+    }
+
+    /// `old` with holder `a` in manager slot 1, required on the
+    /// update/delete rule (rule 3).
+    fn with_holder(old: &serde_json::Value) -> serde_json::Value {
+        let mut v = old.clone();
+        v["principals"]["managers"].as_array_mut().unwrap().push(holder('a'));
+        v["operations"][3]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        v
+    }
+
+    #[test]
+    fn an_owner_may_add_a_holder() {
+        // On an open key and on a key whose person rules ask for a step-up:
+        // neither Managers nor Operations is in owner_can.
+        for old in [open_app_key(), tightened(&open_app_key())] {
+            let new = with_holder(&old);
+            assert_eq!(holder_addition(&typed(&old), &typed(&new)).unwrap(), vec![3]);
+            owner_update(&old, &new).unwrap();
+            // A manager may not.
+            assert!(crate::policy::evaluate_policy_update(
+                &typed(&old),
+                &typed(&new),
+                crate::policy::CallerRole::Manager
+            )
+            .is_err());
+        }
+        // A second rule may gain an approval from a holder already in place.
+        let old = with_holder(&open_app_key());
+        let mut new = old.clone();
+        new["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        assert_eq!(holder_addition(&typed(&old), &typed(&new)).unwrap(), vec![1]);
+        owner_update(&old, &new).unwrap();
+        // Two holders at once, both required on one rule.
+        let old = open_app_key();
+        let mut new = old.clone();
+        new["principals"]["managers"].as_array_mut().unwrap().extend([holder('a'), holder('b')]);
+        new["operations"][2]["requires"].as_array_mut().unwrap().push(approvals(&[1, 2]));
+        owner_update(&old, &new).unwrap();
+    }
+
+    #[test]
+    fn anything_but_a_holder_addition_is_refused() {
+        let old = open_app_key();
+        let base = with_holder(&old);
+        let refused = |new: serde_json::Value, why: &str| {
+            assert!(holder_addition(&typed(&old), &typed(&new)).is_err(), "{why}");
+            assert!(owner_update(&old, &new).is_err(), "{why}");
+        };
+        // A holder added but never required.
+        let mut v = old.clone();
+        v["principals"]["managers"].as_array_mut().unwrap().push(holder('a'));
+        refused(v, "holder unused");
+        // Approvals from a slot that holds a sign-in, not a holder.
+        let mut v = base.clone();
+        v["operations"][3]["requires"].as_array_mut().unwrap().pop();
+        v["operations"][3]["requires"].as_array_mut().unwrap().push(approvals(&[0]));
+        refused(v, "approvals from an Oidc slot");
+        // A manager who is not a holder.
+        let mut v = base.clone();
+        v["principals"]["managers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"Oidc": {"issuer": "https://privasys.id", "sub": "x", "required_roles": []}}));
+        refused(v, "non-holder manager added");
+        // An existing manager changed.
+        let mut v = base.clone();
+        v["principals"]["managers"][0] = holder('c');
+        refused(v, "existing manager replaced");
+        // On the app's own enclave rule.
+        let mut v = base.clone();
+        v["operations"][0]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        refused(v, "enclave rule");
+        // Any other condition appended alongside.
+        let mut v = base.clone();
+        v["operations"][2]["requires"].as_array_mut().unwrap().push(step_up_json());
+        refused(v, "step-up appended alongside");
+        // Another field changed alongside.
+        let mut v = base.clone();
+        v["lifecycle"]["ttl_seconds"] = serde_json::json!(3600);
+        refused(v, "lifecycle changed");
+        let mut v = base.clone();
+        v["principals"]["auditors"] = serde_json::json!([holder('d')]);
+        refused(v, "auditor added");
+        // Ops or principals of a rule changed.
+        let mut v = base.clone();
+        v["operations"][3]["principals"] = serde_json::json!(["Owner"]);
+        refused(v, "principal dropped");
+        // A condition removed (the reverse).
+        let (o, n) = (with_holder(&old), old.clone());
+        assert!(holder_addition(&typed(&o), &typed(&n)).is_err(), "removal");
+        assert!(owner_update(&o, &n).is_err(), "removal");
+        // Managers or Operations frozen.
+        for f in ["Managers", "Operations"] {
+            let mut frozen = old.clone();
+            frozen["mutability"]["immutable"] = serde_json::json!(["Owner", f]);
+            assert!(owner_update(&frozen, &with_holder(&frozen)).is_err(), "{f} frozen");
+        }
     }
 }
 

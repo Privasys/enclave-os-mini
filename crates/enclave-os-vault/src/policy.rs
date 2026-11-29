@@ -599,6 +599,18 @@ pub fn evaluate_policy_update(
         return Ok(());
     }
     let m = &old.mutability;
+    // Formats §13.8: the owner may add pinned wallet holders, even where
+    // `owner_can` lists neither the managers nor the operation rules, when
+    // the change only adds holders and Approvals from them. A frozen
+    // (`immutable`) field stays frozen.
+    if role == CallerRole::Owner
+        && changed.iter().all(|f| matches!(f, PolicyField::Managers | PolicyField::Operations))
+        && !m.immutable.contains(&PolicyField::Managers)
+        && !m.immutable.contains(&PolicyField::Operations)
+        && crate::v2::holder_addition(old, new).is_ok()
+    {
+        changed.clear();
+    }
     // Formats §4.1: the owner may change the operation rules, even where
     // `owner_can` does not list them, when the change is exactly a strict
     // tightening (the canonical bound step-up added to all-person rules).

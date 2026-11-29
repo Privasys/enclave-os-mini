@@ -97,7 +97,18 @@ pub(crate) fn handle_update_policy(
             "TightenApprovals",
             format!("bound step-up added to rules {rules:?}"),
         ),
-        _ => ("UpdatePolicy", String::new()),
+        // A holder addition (wire formats §13.8), likewise.
+        _ => match v2::holder_addition(&record.policy, &new_policy) {
+            Ok(rules) => (
+                "AddHolders",
+                format!(
+                    "holders added: {} managers -> {}; Approvals added to rules {rules:?}",
+                    record.policy.principals.managers.len(),
+                    new_policy.principals.managers.len()
+                ),
+            ),
+            Err(_) => ("UpdatePolicy", String::new()),
+        },
     };
     record.policy = new_policy;
     record.policy_version = record.policy_version.saturating_add(1);
