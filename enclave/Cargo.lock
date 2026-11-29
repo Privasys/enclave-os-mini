@@ -647,6 +647,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "enclave-os-holder"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde",
+]
+
+[[package]]
 name = "enclave-os-kvstore"
 version = "0.1.0"
 dependencies = [
@@ -682,6 +691,7 @@ dependencies = [
  "enclave-os-common",
  "enclave-os-egress",
  "enclave-os-frost",
+ "enclave-os-holder",
  "enclave-os-kvstore",
  "p256",
  "ring",

@@ -213,6 +213,9 @@ pub fn canonical_policy(raw: &str) -> Result<CanonicalPolicy, String> {
         return Err(format!("policy names a field the vault does not know: {path}"));
     }
 
+    // Holders and Approvals only where this build checks them (§13.1, §13.2).
+    crate::holder::check_policy(&policy)?;
+
     // Nothing normalised away: what is approved is what is stored.
     let normalised = crate::normalise_policy(policy.clone());
     let a = serde_json::to_value(&policy).map_err(|e| format!("serialise policy: {e}"))?;
@@ -568,8 +571,11 @@ pub fn check_approval_by_default(policy: &KeyPolicy, exportable: bool) -> Result
 /// `required_amr`), which the vault always checks bound to the operation
 /// (binding v2). A step-up that asks for no passkey is not.
 pub fn is_wallet_approval(c: &Condition) -> bool {
-    let Condition::OidcStepUp { required_amr, .. } = c;
-    required_amr.iter().any(|a| a == "webauthn")
+    match c {
+        Condition::OidcStepUp { required_amr, .. } => required_amr.iter().any(|a| a == "webauthn"),
+        // Phone approvals the vault verifies itself (wire formats §13.2).
+        Condition::Approvals { .. } => true,
+    }
 }
 
 /// The one condition an owner may add to an existing key's rules (formats

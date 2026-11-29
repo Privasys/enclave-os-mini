@@ -136,6 +136,17 @@ pub enum VaultRequest {
     /// binding them. Unauthenticated.
     GetVaultIdentity,
 
+    /// Deliver holder statements (wire formats §13.5). Unauthenticated: each
+    /// statement proves itself by its signature.
+    PutHolderStatements {
+        holder_id: String,
+        statements: Vec<enclave_os_holder::SignedStatement>,
+    },
+
+    /// Read a holder's record and head (wire formats §13.5). Unauthenticated:
+    /// a record names phones' public keys, nothing about the person.
+    GetHolderRecord { holder_id: String },
+
     /// Check a policy against wire formats §5.1 and return its digest, storing
     /// nothing. Unauthenticated.
     CanonicalisePolicy {
@@ -419,6 +430,13 @@ pub enum VaultResponse {
         policy: KeyPolicy,
         pd: String,
     },
+    /// A holder's stored statements, in the order received, and the head of
+    /// the winning line (`None` before a genesis).
+    HolderRecord {
+        holder_id: String,
+        head: Option<String>,
+        statements: Vec<enclave_os_holder::SignedStatement>,
+    },
     KeyMaterial {
         material: Vec<u8>,
         expires_at: u64,
@@ -693,6 +711,12 @@ pub enum Principal {
     /// Bidirectional challenge-response is always required (it is the
     /// only safe mode); there is no flag for it.
     Tee(AttestationProfile),
+
+    /// A pinned wallet holder (wire formats §7, §13.1): consents through
+    /// phone approvals the vault verifies itself, checked by
+    /// [`Condition::Approvals`]. It never matches a caller. Allowed in the
+    /// person slots (`owner`, `managers`, `auditors`).
+    Holder { holder_id: String },
 }
 
 /// A reference into a [`PrincipalSet`].
@@ -836,6 +860,19 @@ pub enum Condition {
         #[serde(default, skip_serializing_if = "is_zero_u8")]
         binding: u8,
     },
+
+    /// Consent from approvers the vault verifies itself (wire formats §13.2):
+    /// at least `min_distinct` of the slots in `from` must each present a
+    /// valid proof over this operation's binding v2 text. In this build every
+    /// slot named holds a [`Principal::Holder`], and the proof is a phone's
+    /// signature.
+    Approvals {
+        from: Vec<PrincipalRef>,
+        min_distinct: u32,
+        /// Reserved for proofs a caller can also present (plan phase 3).
+        /// Must be `false`.
+        distinct_from_proposer: bool,
+    },
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -852,6 +889,39 @@ pub struct BindingV2Request {
     /// replaced, as `GetPolicy` returns it. Absent: plain `update_policy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_pd: Option<String>,
+    /// Proofs for an `Approvals` condition (wire formats §13.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<ApprovalEntry>,
+}
+
+/// One approver's proof (wire formats §13.3).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApprovalEntry {
+    /// The slot the proof is for: `Owner`, `Manager(i)` or `Auditor(i)`.
+    pub approver: PrincipalRef,
+    pub proof: ApprovalProof,
+}
+
+/// The kinds of proof. `Relayed` and `Credential` come with plan phase 3.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ApprovalProof {
+    /// A phone's signature over the binding v2 text (wire formats §6, §13.4).
+    Holder(HolderProof),
+}
+
+/// A phone approval: the binding v2 text with `approver = holder_id`,
+/// `holder_head`, `nonce` and `exp`, signed by the phone's approval key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderProof {
+    pub device_id: String,
+    pub holder_head: String,
+    pub nonce: String,
+    pub exp: u64,
+    /// b64url, DER ECDSA P-256 SHA-256.
+    pub signature: String,
+    /// Statements the vault may not have yet (wire formats §7.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statements: Vec<enclave_os_holder::SignedStatement>,
 }
 
 /// The successor a `delete_after` is bound to (wire formats §9.2).

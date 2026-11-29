@@ -33,6 +33,9 @@ enclave-os-egress = { path = "../enclave-os-egress" }
 # Threshold Ed25519 (FROST): DKG + two-round signing state, nonces in memory
 enclave-os-frost = { path = "../enclave-os-frost" }
 
+# Holder records and phone approvals for pinned wallet keys (pure, host-tested)
+enclave-os-holder = { path = "../enclave-os-holder" }
+
 # Wire protocol + persisted records are JSON
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

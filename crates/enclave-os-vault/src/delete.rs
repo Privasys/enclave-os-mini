@@ -32,11 +32,7 @@ pub(crate) fn handle_delete(
     // Binding v2 binds the handle and the policy version (wire formats §5).
     let op_binding = crate::policy::OpBinding {
         policy_version: record.policy_version,
-        v2: Some(crate::policy::OpBindingV2 {
-            op,
-            target,
-            members: binding.map(|b| b.members),
-        }),
+        v2: Some(crate::policy::OpBindingV2::from_request(op, target, binding)),
     };
     if let Err(e) = evaluate_op(
         &record.policy,

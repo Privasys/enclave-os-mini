@@ -271,11 +271,7 @@ pub(crate) fn handle_promote_pending(
         let digest = crate::policy::profile_binding_digest(&record.pending_profiles[p].profile);
         crate::policy::OpBinding {
             policy_version: record.policy_version,
-            v2: Some(crate::policy::OpBindingV2 {
-                op: "promote",
-                target: Ok(digest),
-                members: binding.as_ref().map(|b| b.members.clone()),
-            }),
+            v2: Some(crate::policy::OpBindingV2::from_request("promote", Ok(digest), binding.clone())),
         }
     });
 

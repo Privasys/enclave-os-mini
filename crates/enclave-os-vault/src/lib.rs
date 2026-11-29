@@ -17,6 +17,7 @@
 pub mod audit;
 pub mod crypto;
 pub mod grant;
+pub mod holder;
 pub mod policy;
 pub mod quote;
 pub mod signing;
@@ -146,6 +147,11 @@ impl EnclaveModule for VaultModule {
                 binding,
             } => handle_update_policy(&handle, &new_policy, binding, ctx),
             VaultRequest::GetVaultIdentity => handle_identity(),
+            VaultRequest::PutHolderStatements {
+                holder_id,
+                statements,
+            } => holder::handle_put(&holder_id, &statements),
+            VaultRequest::GetHolderRecord { holder_id } => holder::handle_get(&holder_id),
             VaultRequest::CanonicalisePolicy { policy } => match v2::canonical_policy(policy.get()) {
                 Ok(c) => VaultResponse::CanonicalPolicy {
                     policy: c.policy,
@@ -520,7 +526,7 @@ pub(crate) fn expired(record: &KeyRecord) -> bool {
 pub(crate) fn owner_oidc_sub(owner: &Principal) -> Option<String> {
     match owner {
         Principal::Oidc { sub, .. } => Some(sub.clone()),
-        Principal::Tee(_) => None,
+        Principal::Tee(_) | Principal::Holder { .. } => None,
     }
 }
 
@@ -1016,6 +1022,7 @@ mod tombstone_tests {
             let binding = crate::types::BindingV2Request {
                 members: Vec::new(),
                 replaced_pd: Some(v2::stored_policy_digest(&policy).unwrap()),
+                approvals: Vec::new(),
             };
             handle_update_policy(h, &raw, Some(binding), &ctx("alice"))
         };
@@ -1157,5 +1164,216 @@ mod tombstone_tests {
         assert!(matches!(lookup(h).unwrap(), tomb::Lookup::Missing));
         let store = kv().unwrap().lock().unwrap();
         assert_eq!(tomb::next_audit_seq(&store, h), 2);
+    }
+
+    // ---- Pinned wallet holders (wire formats §13) ---------------------------
+
+    use crate::types::{Condition, PrincipalRef};
+
+    struct TestHolder {
+        phones: Vec<ring::signature::EcdsaKeyPair>,
+        id: String,
+        head: String,
+    }
+
+    fn phone() -> ring::signature::EcdsaKeyPair {
+        use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let rng = ring::rand::SystemRandom::new();
+        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap()
+    }
+
+    fn sec1_hex(p: &ring::signature::EcdsaKeyPair) -> String {
+        use ring::signature::KeyPair;
+        enclave_os_holder::hex(p.public_key().as_ref())
+    }
+
+    fn phone_id(p: &ring::signature::EcdsaKeyPair) -> String {
+        use ring::signature::KeyPair;
+        enclave_os_holder::device_id(p.public_key().as_ref()).unwrap()
+    }
+
+    fn phone_sign(p: &ring::signature::EcdsaKeyPair, text: &str) -> String {
+        use base64::Engine;
+        let rng = ring::rand::SystemRandom::new();
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.sign(&rng, text.as_bytes()).unwrap())
+    }
+
+    /// A holder with two phones whose genesis this vault has received.
+    fn test_holder() -> TestHolder {
+        use base64::Engine;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        init();
+        let rng = ring::rand::SystemRandom::new();
+        let root = Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
+        let root_pub: [u8; 32] = root.public_key().as_ref().try_into().unwrap();
+        let id = enclave_os_holder::holder_id(&root_pub);
+        let phones = vec![phone(), phone()];
+        let lines: Vec<String> = phones
+            .iter()
+            .map(|p| format!("{} {} {} -", phone_id(p), sec1_hex(p), sec1_hex(&phone())))
+            .collect();
+        let text = format!(
+            "privasys-holder-statement/v1\n{id}\n0\n-\ngenesis\n0\nroot\n{}\n{}\n{}\n{NOW}",
+            enclave_os_holder::hex(&root_pub),
+            phones.len(),
+            lines.join("\n")
+        );
+        let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(root.sign(text.as_bytes()));
+        let st = enclave_os_holder::SignedStatement { text: text.clone(), signature };
+        let head = enclave_os_holder::statement_hash(&text);
+        match holder::handle_put(&id, &[st]) {
+            VaultResponse::HolderRecord { head: h, .. } => assert_eq!(h.as_deref(), Some(head.as_str())),
+            other => panic!("{}", serde_json::to_string(&other).unwrap()),
+        }
+        match holder::handle_get(&id) {
+            VaultResponse::HolderRecord { statements, .. } => assert_eq!(statements.len(), 1),
+            other => panic!("{}", serde_json::to_string(&other).unwrap()),
+        }
+        TestHolder { phones, id, head }
+    }
+
+    /// alice calls; her wallet (managers[0]) must approve a delete.
+    fn holder_policy(h: &TestHolder) -> KeyPolicy {
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "principals": {
+                "owner": {"Oidc": {"issuer": "https://privasys.id", "sub": "alice", "required_roles": []}},
+                "managers": [{"Holder": {"holder_id": h.id}}], "auditors": [], "tees": []
+            },
+            "operations": [{"ops": ["DeleteKey"], "principals": ["Owner"],
+                "requires": [{"Approvals": {"from": [{"Manager": 0}], "min_distinct": 1, "distinct_from_proposer": false}}]}]
+        }))
+        .unwrap()
+    }
+
+    fn put_holder_key(handle: &str, h: &TestHolder) {
+        put_key(handle);
+        let store = kv().unwrap().lock().unwrap();
+        let mut r: KeyRecord = serde_json::from_slice(&store.get(&record_key(handle)).unwrap().unwrap()).unwrap();
+        r.policy = holder_policy(h);
+        store.put(&record_key(handle), &serde_json::to_vec(&r).unwrap()).unwrap();
+    }
+
+    /// The binding a delete of `handle` carries, with one phone approval.
+    fn approved_delete(handle: &str, h: &TestHolder, phone: usize, nonce_byte: u8, exp: u64) -> crate::types::BindingV2Request {
+        use base64::Engine;
+        let (_, me, _) = v2::own_identity().unwrap();
+        let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([nonce_byte; 16]);
+        let text = v2::binding_v2_text(&[me.clone()], "delete", handle, "-", 1, &h.id, &h.head, &nonce, exp);
+        crate::types::BindingV2Request {
+            members: vec![me],
+            replaced_pd: None,
+            approvals: vec![crate::types::ApprovalEntry {
+                approver: PrincipalRef::Manager(0),
+                proof: crate::types::ApprovalProof::Holder(crate::types::HolderProof {
+                    device_id: phone_id(&h.phones[phone]),
+                    holder_head: h.head.clone(),
+                    nonce,
+                    exp,
+                    signature: phone_sign(&h.phones[phone], &text),
+                    statements: Vec::new(),
+                }),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_holder_approval_lets_the_owner_delete() {
+        let h = test_holder();
+        let key = "users/alice/holder-1";
+        put_holder_key(key, &h);
+        // alice's bearer alone: refused, nothing deleted.
+        let e = err(handle_delete(key, None, None, &ctx("alice")));
+        assert!(e.contains("Approvals"), "{e}");
+        assert!(raw_record(key).is_some());
+        // Her bearer with her phone's approval: deleted.
+        let b = approved_delete(key, &h, 0, 1, NOW + 300);
+        assert!(matches!(handle_delete(key, Some(b), None, &ctx("alice")), VaultResponse::KeyDeleted));
+        assert!(raw_record(key).is_none());
+    }
+
+    #[test]
+    fn a_holder_approval_is_bound_to_its_operation() {
+        let h = test_holder();
+        let key = "users/alice/holder-2";
+        put_holder_key(key, &h);
+        let refused = |b: crate::types::BindingV2Request, sub: &str| err(handle_delete(key, Some(b), None, &ctx(sub)));
+        // Signed for another key.
+        let mut moved = approved_delete(key, &h, 1, 2, NOW + 300);
+        moved.approvals = approved_delete("users/alice/other", &h, 1, 2, NOW + 300).approvals;
+        let e = refused(moved, "alice");
+        assert!(e.contains("does not verify"), "{e}");
+        // Expired, or too far ahead.
+        for exp in [NOW - 1, NOW + 601] {
+            let e = refused(approved_delete(key, &h, 1, 3, exp), "alice");
+            assert!(e.contains("expiry"), "{e}");
+        }
+        // A phone the record does not know.
+        let mut stranger = approved_delete(key, &h, 1, 4, NOW + 300);
+        let crate::types::ApprovalProof::Holder(p) = &mut stranger.approvals[0].proof;
+        p.device_id = phone_id(&phone());
+        let e = refused(stranger, "alice");
+        assert!(e.contains("not enrolled"), "{e}");
+        // An unknown head asks for the record.
+        let mut ahead = approved_delete(key, &h, 1, 5, NOW + 300);
+        let crate::types::ApprovalProof::Holder(p) = &mut ahead.approvals[0].proof;
+        p.holder_head = "7".repeat(64);
+        let e = refused(ahead, "alice");
+        assert!(e.contains("send the holder record"), "{e}");
+        // A proof for a slot the rule does not name.
+        let mut wrong_slot = approved_delete(key, &h, 1, 6, NOW + 300);
+        wrong_slot.approvals[0].approver = PrincipalRef::Owner;
+        let e = refused(wrong_slot, "alice");
+        assert!(e.contains("not an approver"), "{e}");
+        // Someone else's bearer with a valid approval: not a caller of the rule.
+        let e = refused(approved_delete(key, &h, 1, 7, NOW + 300), "mallory");
+        assert!(e.contains("not in policy.principals"), "{e}");
+        assert!(raw_record(key).is_some());
+    }
+
+    #[test]
+    fn a_holder_approval_is_spent_once() {
+        let h = test_holder();
+        let key = "users/alice/holder-3";
+        let policy = holder_policy(&h);
+        let b = approved_delete(key, &h, 0, 8, NOW + 300);
+        let binding = crate::policy::OpBinding {
+            policy_version: 1,
+            v2: Some(crate::policy::OpBindingV2::from_request("delete", Ok("-".into()), Some(b))),
+        };
+        holder::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, key, Some(&binding), NOW).unwrap();
+        let e = holder::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, key, Some(&binding), NOW).unwrap_err();
+        assert!(e.contains("already used"), "{e}");
+    }
+
+    #[test]
+    fn policies_name_holders_only_where_they_are_checked() {
+        let h = test_holder();
+        let ok = holder_policy(&h);
+        holder::check_policy(&ok).unwrap();
+        // It counts as an approval for approval by default.
+        v2::check_approval_by_default(&ok, false).unwrap();
+        let with = |from: Vec<PrincipalRef>, min: u32, dfp: bool| {
+            let mut p = ok.clone();
+            p.operations[0].requires = vec![Condition::Approvals { from, min_distinct: min, distinct_from_proposer: dfp }];
+            holder::check_policy(&p)
+        };
+        assert!(with(vec![PrincipalRef::Owner], 1, false).unwrap_err().contains("Holder principals only"));
+        assert!(with(vec![PrincipalRef::Manager(0)], 2, false).is_err());
+        assert!(with(vec![PrincipalRef::Manager(0)], 0, false).is_err());
+        assert!(with(vec![PrincipalRef::Manager(0)], 1, true).is_err());
+        assert!(with(vec![PrincipalRef::Manager(0), PrincipalRef::Manager(0)], 1, false).is_err());
+        assert!(with(vec![PrincipalRef::Manager(1)], 1, false).unwrap_err().contains("no such person slot"));
+        let mut tee = ok.clone();
+        tee.principals.tees.push(Principal::Holder { holder_id: h.id.clone() });
+        assert!(holder::check_policy(&tee).is_err());
+        let mut short = ok.clone();
+        short.principals.managers[0] = Principal::Holder { holder_id: "abc".into() };
+        assert!(holder::check_policy(&short).is_err());
+        // The policy survives the vault's canonical form unchanged.
+        let stored = normalise_policy(ok);
+        let c = v2::canonical_policy(&serde_json::to_string(&stored).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&c.policy).unwrap(), serde_json::to_value(&stored).unwrap());
     }
 }

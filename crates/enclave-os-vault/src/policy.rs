@@ -52,6 +52,25 @@ pub struct OpBindingV2 {
     pub target: Result<String, String>,
     /// The request's sorted member ids, if it sent any.
     pub members: Option<Vec<String>>,
+    /// The proofs the request carries for `Approvals` conditions (wire
+    /// formats §13.3).
+    pub approvals: Vec<crate::types::ApprovalEntry>,
+}
+
+impl OpBindingV2 {
+    /// The binding of `op` on `target`, with the members and approvals the
+    /// request sent.
+    pub fn from_request(
+        op: &'static str,
+        target: Result<String, String>,
+        binding: Option<crate::types::BindingV2Request>,
+    ) -> OpBindingV2 {
+        let (members, approvals) = match binding {
+            Some(b) => (Some(b.members), b.approvals),
+            None => (None, Vec::new()),
+        };
+        OpBindingV2 { op, target, members, approvals }
+    }
 }
 
 /// Canonical digest of an [`AttestationProfile`] for operation binding: the
@@ -157,6 +176,7 @@ pub(crate) fn oidc_matches(principal: &Principal, claims: &OidcClaims) -> bool {
             sub == &claims.sub && has_required_roles(claims, required_roles)
         }
         Principal::Tee(_) => false,
+        Principal::Holder { .. } => false,
     }
 }
 
@@ -303,6 +323,7 @@ pub fn evaluate_op(
             continue;
         }
         match evaluate_conditions(
+            policy,
             &rule.requires,
             handle,
             ctx,
@@ -341,6 +362,7 @@ fn rule_grants_to(rule: &OperationRule, caller: PrincipalRef) -> bool {
 // ---------------------------------------------------------------------------
 
 fn evaluate_conditions(
+    policy: &KeyPolicy,
     conditions: &[Condition],
     handle: &str,
     ctx: &RequestContext,
@@ -402,6 +424,11 @@ fn evaluate_conditions(
                     bound = true;
                 }
             }
+            Condition::Approvals {
+                from, min_distinct, ..
+            } => {
+                crate::holder::check_approvals(policy, from, *min_distinct, handle, op_binding, now()?)?;
+            }
         }
     }
     Ok(())
@@ -436,9 +463,11 @@ pub(crate) fn require_owner_step_up(
             op: "reshare",
             target: Ok(context_hex.to_string()),
             members,
+            approvals: Vec::new(),
         }),
     };
     evaluate_conditions(
+        policy,
         &step_up,
         handle,
         ctx,
@@ -535,9 +564,11 @@ pub(crate) fn require_owner_create(
             op: "create",
             target: Ok(pd),
             members,
+            approvals: Vec::new(),
         }),
     };
     evaluate_conditions(
+        policy,
         &[crate::v2::canonical_step_up()],
         handle,
         ctx,

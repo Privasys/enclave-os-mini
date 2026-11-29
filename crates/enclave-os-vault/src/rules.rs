@@ -50,11 +50,7 @@ pub(crate) fn handle_update_policy(
     let (op, target) = ("update_policy_from", Ok(v2::update_from_target(&current, &canonical.pd)));
     let op_binding = crate::policy::OpBinding {
         policy_version: record.policy_version,
-        v2: Some(crate::policy::OpBindingV2 {
-            op,
-            target,
-            members: binding.map(|b| b.members),
-        }),
+        v2: Some(crate::policy::OpBindingV2::from_request(op, target, binding)),
     };
 
     // The change itself is checked first, so a change the vault refuses never

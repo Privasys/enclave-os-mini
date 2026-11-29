@@ -25,11 +25,7 @@ pub(crate) fn handle_export(
     // operation, so no other approval can be spent on it.
     let op_binding = crate::policy::OpBinding {
         policy_version: record.policy_version,
-        v2: Some(crate::policy::OpBindingV2 {
-            op: "export",
-            target: Ok("-".into()),
-            members: binding.map(|b| b.members),
-        }),
+        v2: Some(crate::policy::OpBindingV2::from_request("export", Ok("-".into()), binding)),
     };
     match evaluate_op(
         &record.policy,
