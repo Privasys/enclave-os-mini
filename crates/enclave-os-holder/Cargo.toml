@@ -1,0 +1,23 @@
+# Copyright (c) Privasys. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
+
+[package]
+name = "enclave-os-holder"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+description = "Holder records and phone approvals for pinned wallet keys (Enclave Vault). Pure, host-tested."
+
+[workspace]
+
+[lib]
+name = "enclave_os_holder"
+path = "src/lib.rs"
+
+[dependencies]
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+base64 = "0.21"
+
+[dev-dependencies]
+serde_json = "1"
