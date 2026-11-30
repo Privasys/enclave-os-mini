@@ -686,6 +686,7 @@ fn dkg_round1(
     // approvals, or opt out explicitly. A resharing renews an existing key
     // and, like every renewal, is not checked again.
     crate::holder::check_policy(&normalise_policy(grant.policy.clone()))?;
+    crate::policy::check_policy_platform_ids(&normalise_policy(grant.policy.clone()))?;
     crate::v2::check_approval_by_default(&normalise_policy(grant.policy.clone()), false)?;
     let created_by_owner_approval = check_threshold_name(handle, &grant, false, binding, ctx)?;
     let n = vaults.len() as u16;

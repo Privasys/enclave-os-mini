@@ -107,6 +107,11 @@ pub struct VerifyResponse {
     #[serde(default, rename = "tcbStatus")]
     pub tcb_status: String,
 
+    /// The hardware identity the server read from the verified evidence
+    /// (absent from older servers).
+    #[serde(default)]
+    pub platform: Option<PlatformIdentity>,
+
     /// Error description when `success` is `false`.
     #[serde(default)]
     pub error: String,
@@ -192,6 +197,18 @@ pub fn verify_quote_statuses(
     evidence: &[u8],
     attestation_servers: &[String],
 ) -> Result<Vec<VerifyResponse>, String> {
+    verify_quote_for_platforms(evidence, attestation_servers, &[])
+}
+
+/// Like [`verify_quote_statuses`], with a hardware allow-list sent to every
+/// server as `allowedPlatformIds` when non-empty (the server then refuses a
+/// quote from any other machine). The caller still checks each reported
+/// identity itself with [`platform_allowed`].
+pub fn verify_quote_for_platforms(
+    evidence: &[u8],
+    attestation_servers: &[String],
+    allowed_platform_ids: &[String],
+) -> Result<Vec<VerifyResponse>, String> {
     // Nothing to verify when no servers are configured.
     if attestation_servers.is_empty() {
         return Ok(Vec::new());
@@ -211,7 +228,11 @@ pub fn verify_quote_statuses(
 
     // Base64-encode the raw quote for the JSON request body.
     let quote_b64 = STANDARD.encode(evidence);
-    let body = format!(r#"{{"quote":"{}"}}"#, quote_b64);
+    let body = if allowed_platform_ids.is_empty() {
+        format!(r#"{{"quote":"{}"}}"#, quote_b64)
+    } else {
+        serde_json::json!({"quote": quote_b64, "allowedPlatformIds": allowed_platform_ids}).to_string()
+    };
 
     let mut responses = Vec::with_capacity(attestation_servers.len());
     for server_url in attestation_servers {
@@ -262,4 +283,50 @@ pub fn verify_quote_statuses(
     }
 
     Ok(responses)
+}
+
+/// A platform's hardware identity, as the attestation server reports it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct PlatformIdentity {
+    #[serde(default)]
+    pub ppid: String,
+    #[serde(default, rename = "platformInstanceId")]
+    pub platform_instance_id: String,
+    #[serde(default, rename = "chipId")]
+    pub chip_id: String,
+}
+
+impl PlatformIdentity {
+    /// The identifier an allow-list entry is matched against, lower case: the
+    /// Platform Instance ID, else the PPID, else the CHIP_ID (the server's
+    /// own rule). `None` when nothing identifies the platform.
+    pub fn id(&self) -> Option<String> {
+        [&self.platform_instance_id, &self.ppid, &self.chip_id]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+    }
+}
+
+/// Whether every server's verdict names a platform on `allowed` (lower-case
+/// hex). An empty list allows any platform. With a list, no verdicts (no
+/// server, or a mock quote) or a verdict without an identity is refused: it
+/// never falls back to "no check".
+pub fn platform_allowed(verdicts: &[VerifyResponse], allowed: &[String]) -> Result<(), String> {
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    if verdicts.is_empty() {
+        return Err("hardware pinning: no attestation server verified the platform".into());
+    }
+    for v in verdicts {
+        match v.platform.as_ref().and_then(PlatformIdentity::id) {
+            Some(id) if allowed.iter().any(|a| *a == id) => {}
+            Some(id) => return Err(format!("hardware pinning: platform {id} is not allowed")),
+            None => {
+                return Err("hardware pinning: the attestation server reported no platform identity".into())
+            }
+        }
+    }
+    Ok(())
 }

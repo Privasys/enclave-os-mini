@@ -108,6 +108,11 @@ pub(crate) fn handle_stage_pending(
             return VaultResponse::Error(e);
         }
     };
+    // Hardware pinning well formed (wire formats §14), before anything else.
+    if let Err(e) = crate::policy::check_platform_ids(&profile) {
+        let _ = audit_denial(ctx, &mut record, "StagePendingProfile", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
     normalise_profile(&mut profile);
 
     // Idempotent re-stage of an already-accepted profile: nothing pending,

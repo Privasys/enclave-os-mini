@@ -73,6 +73,40 @@ impl OpBindingV2 {
     }
 }
 
+/// Write-time check of a profile's hardware pinning (wire formats §14): at
+/// most 64 entries, each 2 to 128 lower-case hex digits of whole bytes, no
+/// duplicates. Malformed values are refused here, never normalised.
+pub fn check_platform_ids(profile: &AttestationProfile) -> Result<(), String> {
+    let ids = &profile.allowed_platform_ids;
+    if ids.len() > 64 {
+        return Err("allowed_platform_ids: at most 64 platforms".into());
+    }
+    for (i, id) in ids.iter().enumerate() {
+        let ok = (2..=128).contains(&id.len())
+            && id.len() % 2 == 0
+            && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !ok {
+            return Err(format!(
+                "allowed_platform_ids[{i}] {id:?} is not 2 to 128 lower-case hex digits"
+            ));
+        }
+        if ids[..i].contains(id) {
+            return Err(format!("allowed_platform_ids[{i}] {id:?} is listed twice"));
+        }
+    }
+    Ok(())
+}
+
+/// [`check_platform_ids`] on every TEE profile of `policy`.
+pub fn check_policy_platform_ids(policy: &KeyPolicy) -> Result<(), String> {
+    for p in &policy.principals.tees {
+        if let Principal::Tee(profile) = p {
+            check_platform_ids(profile)?;
+        }
+    }
+    Ok(())
+}
+
 /// Canonical digest of an [`AttestationProfile`] for operation binding: the
 /// SHA-256 (hex) of its measurements + required OIDs, each rendered as a stable
 /// `kind:value` line, lowercased, sorted, and newline-joined. MUST be computed
@@ -91,6 +125,10 @@ pub fn profile_binding_digest(profile: &AttestationProfile) -> String {
     }
     for o in &profile.required_oids {
         parts.push(format!("oid:{}={}", o.oid, o.value.to_lowercase()));
+    }
+    // Hardware pinning (wire formats §14): absent, the digest is unchanged.
+    for p in &profile.allowed_platform_ids {
+        parts.push(format!("platform:{}", p.to_lowercase()));
     }
     parts.sort();
     let joined = parts.join("\n");
@@ -225,11 +263,19 @@ pub(crate) fn tee_matches(
         // Refuse: a TEE principal must list at least one attestation server.
         return false;
     }
-    let verdicts =
-        match enclave_os_egress::attestation::verify_quote_statuses(&evidence.evidence, &urls) {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
+    let verdicts = match enclave_os_egress::attestation::verify_quote_for_platforms(
+        &evidence.evidence,
+        &urls,
+        &profile.allowed_platform_ids,
+    ) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    // Hardware pinning (wire formats §14): every server must report a
+    // platform identity on the list. No report, no release.
+    if enclave_os_egress::attestation::platform_allowed(&verdicts, &profile.allowed_platform_ids).is_err() {
+        return false;
+    }
     // Enforce the Intel platform TCB status reported by each server against
     // the profile's acceptable set (opt-in: `None` = legacy policy, no check;
     // `Some` = secure floor + explicit relaxations; `Revoked` always fails,
@@ -724,6 +770,11 @@ pub(crate) fn runtime_only_delta(staged: &AttestationProfile, active: &Attestati
         (Some(a), Some(b)) if a == b => {}
         _ => return false,
     }
+    // A runtime roll never moves a key to other hardware (wire formats §14):
+    // that is the owner's decision.
+    if !same_elements(&staged.allowed_platform_ids, &active.allowed_platform_ids) {
+        return false;
+    }
     staged.measurements != active.measurements
 }
 
@@ -993,7 +1044,88 @@ mod auto_migrate_tests {
                 },
             ],
             acceptable_tcb_statuses: None,
+            allowed_platform_ids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hardware_pinning_is_never_a_runtime_roll() {
+        // Wire formats §14: pinning, unpinning or moving hardware is the
+        // owner's decision, never an auto-accepted runtime roll.
+        let active = profile("aaaa", "code1", "aid1");
+        let mut pinned = profile("bbbb", "code1", "aid1");
+        pinned.allowed_platform_ids = vec!["aa11".into()];
+        assert!(!runtime_only_delta(&pinned, &active));
+        assert!(!runtime_only_delta(&active, &pinned));
+        let mut active_pinned = profile("aaaa", "code1", "aid1");
+        active_pinned.allowed_platform_ids = vec!["aa11".into()];
+        let mut moved = profile("bbbb", "code1", "aid1");
+        moved.allowed_platform_ids = vec!["bb22".into()];
+        assert!(!runtime_only_delta(&moved, &active_pinned));
+        // Same machines, new runtime: still a runtime roll.
+        assert!(runtime_only_delta(&pinned, &active_pinned));
+    }
+
+    #[test]
+    fn the_reported_platform_must_be_listed() {
+        use enclave_os_egress::attestation::{platform_allowed, PlatformIdentity, VerifyResponse};
+        let verdict = |platform: Option<PlatformIdentity>| {
+            let mut v: VerifyResponse = serde_json::from_str(r#"{"success":true}"#).unwrap();
+            v.platform = platform;
+            v
+        };
+        let allowed = vec!["aabb".to_string()];
+        let instance = PlatformIdentity { platform_instance_id: "AABB".into(), ppid: "ccdd".into(), ..Default::default() };
+        let ppid_only = PlatformIdentity { ppid: "ccdd".into(), ..Default::default() };
+        // No list: anything passes, even nothing.
+        assert!(platform_allowed(&[], &[]).is_ok());
+        assert!(platform_allowed(&[verdict(None)], &[]).is_ok());
+        // The instance id wins over the PPID; the report is compared in lower case.
+        assert!(platform_allowed(&[verdict(Some(instance.clone()))], &allowed).is_ok());
+        assert!(platform_allowed(&[verdict(Some(ppid_only.clone()))], &allowed).is_err());
+        assert!(platform_allowed(&[verdict(Some(ppid_only))], &["ccdd".to_string()]).is_ok());
+        // No verdicts (a mock quote, or no server), no identity, or one server
+        // of two reporting another machine: refused.
+        assert!(platform_allowed(&[], &allowed).is_err());
+        assert!(platform_allowed(&[verdict(None)], &allowed).is_err());
+        assert!(platform_allowed(&[verdict(Some(PlatformIdentity::default()))], &allowed).is_err());
+        let other = PlatformIdentity { platform_instance_id: "eeff".into(), ..Default::default() };
+        assert!(platform_allowed(&[verdict(Some(instance)), verdict(Some(other))], &allowed).is_err());
+        // The attestation server's JSON.
+        let v: VerifyResponse = serde_json::from_str(
+            r#"{"success":true,"platform":{"ppid":"11","platformInstanceId":"","fmspc":"x","chipId":""}}"#,
+        )
+        .unwrap();
+        assert_eq!(v.platform.unwrap().id().as_deref(), Some("11"));
+    }
+
+    #[test]
+    fn platform_ids_are_checked_when_written() {
+        let mut p = profile("aaaa", "code1", "aid1");
+        assert!(check_platform_ids(&p).is_ok());
+        p.allowed_platform_ids = vec!["00ff".into(), "a".repeat(128)];
+        assert!(check_platform_ids(&p).is_ok());
+        for bad in ["", "0", "AB", "0g", "abc", &"a".repeat(130)] {
+            p.allowed_platform_ids = vec![bad.to_string()];
+            assert!(check_platform_ids(&p).is_err(), "{bad:?}");
+        }
+        p.allowed_platform_ids = vec!["00ff".into(), "00ff".into()];
+        assert!(check_platform_ids(&p).unwrap_err().contains("twice"));
+        p.allowed_platform_ids = (0..65).map(|i| format!("{i:04x}")).collect();
+        assert!(check_platform_ids(&p).is_err());
+    }
+
+    #[test]
+    fn the_profile_digest_is_unchanged_without_pinning() {
+        let p = profile("aaaa", "code1", "aid1");
+        let before = profile_binding_digest(&p);
+        let mut pinned = p.clone();
+        pinned.allowed_platform_ids = vec!["aa11".into()];
+        assert_ne!(profile_binding_digest(&pinned), before);
+        // Absent from the stored form when empty.
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(v.get("allowed_platform_ids").is_none());
+        assert_eq!(serde_json::to_value(&pinned).unwrap()["allowed_platform_ids"], serde_json::json!(["aa11"]));
     }
 
     fn tdx_profile(mrtd: &str, r1: &str, r2: &str, code: &str) -> AttestationProfile {

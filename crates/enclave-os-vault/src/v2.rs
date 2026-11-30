@@ -215,6 +215,8 @@ pub fn canonical_policy(raw: &str) -> Result<CanonicalPolicy, String> {
 
     // Holders and Approvals only where this build checks them (§13.1, §13.2).
     crate::holder::check_policy(&policy)?;
+    // Hardware pinning well formed (§14).
+    crate::policy::check_policy_platform_ids(&policy)?;
 
     // Nothing normalised away: what is approved is what is stored.
     let normalised = crate::normalise_policy(policy.clone());
@@ -1323,7 +1325,41 @@ mod vectors {
             1764000600,
         );
         let refusal = check_sent_in_stored_form(SAMPLE_POLICY).unwrap_err();
+        // Hardware pinning (§14): the stored sample with one enclave
+        // principal, without and with two machines, in stored form.
+        let with_tee = |platforms: serde_json::Value| -> (String, KeyPolicy) {
+            let mut v: serde_json::Value = serde_json::from_str(&stored_json).unwrap();
+            let mut tee = serde_json::json!({
+                "name": "app",
+                "measurements": [{"Mrenclave": "ab".repeat(32)}],
+                "attestation_servers": [{"url": "https://as.privasys.org/verify"}],
+            });
+            if !platforms.is_null() {
+                tee["allowed_platform_ids"] = platforms;
+            }
+            v["principals"]["tees"] = serde_json::json!([{"Tee": tee}]);
+            let p = canonical_policy(&v.to_string()).unwrap().policy;
+            (serde_json::to_string(&p).unwrap(), p)
+        };
+        let (plain_json, plain) = with_tee(serde_json::Value::Null);
+        let (pinned_json, pinned_policy) = with_tee(serde_json::json!([
+            "00112233445566778899aabbccddeeff",
+            "ffeeddccbbaa99887766554433221100"
+        ]));
+        let profile_of = |p: &KeyPolicy| match &p.principals.tees[0] {
+            crate::types::Principal::Tee(t) => crate::policy::profile_binding_digest(t),
+            _ => unreachable!(),
+        };
+        let hardware_pinning = serde_json::json!({
+            "stored_form_without_pinning": plain_json,
+            "stored_pd_without_pinning": stored_policy_digest(&plain).unwrap(),
+            "profile_binding_digest_without_pinning": profile_of(&plain),
+            "stored_form_pinned": pinned_json,
+            "stored_pd_pinned": stored_policy_digest(&pinned_policy).unwrap(),
+            "profile_binding_digest_pinned": profile_of(&pinned_policy),
+        });
         serde_json::json!({
+            "hardware_pinning": hardware_pinning,
             "stored_form_for_v2_updates": {
                 "sent_not_stored_form": SAMPLE_POLICY,
                 "refusal": refusal,

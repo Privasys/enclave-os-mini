@@ -779,6 +779,13 @@ pub struct AttestationProfile {
     /// even with `None` — a revoked platform TCB always fails.
     #[serde(default)]
     pub acceptable_tcb_statuses: Option<Vec<String>>,
+
+    /// Opt-in hardware pinning (wire formats §14): the platform identities
+    /// (lower-case hex, as the attestation server reports them: Platform
+    /// Instance ID, else PPID, else CHIP_ID) a quote must come from. Empty
+    /// (the default, and absent from the stored form) = no hardware check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_platform_ids: Vec<String>,
 }
 
 /// A measurement value that identifies a specific enclave build.

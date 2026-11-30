@@ -247,6 +247,7 @@ pub(crate) fn new_key_policy(
     // A first creation: the grant's policy, which must ask for approvals.
     let policy = normalise_policy(grant.policy.clone());
     crate::holder::check_policy(&policy)?;
+    crate::policy::check_policy_platform_ids(&policy)?;
     v2::check_approval_by_default(&policy, grant.exportable)?;
     Ok(NewKeyPolicy {
         policy,
