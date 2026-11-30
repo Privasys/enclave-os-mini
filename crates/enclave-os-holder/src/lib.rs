@@ -36,9 +36,21 @@ pub const STATEMENT_DOMAIN: &str = "privasys-holder-statement/v1";
 const HOLDER_ID_DOMAIN: &[u8] = b"privasys-holder-v1\n";
 const DEVICE_ID_DOMAIN: &[u8] = b"privasys-device-v1\n";
 
-/// Statements a vault keeps per holder. A record grows by a few statements a
-/// year; the bound stops one holder from filling the store.
+/// Phone-signed additions a vault keeps per holder. A record grows by a few
+/// statements a year; the bound stops one holder from filling the store.
+/// Root (recovery phrase) statements and removals are never counted here, so
+/// a full record never stops the owner from removing a phone or recovering.
 pub const MAX_STATEMENTS: usize = 512;
+
+/// Statements one phone may sign in a record, of any kind. A stolen phone
+/// spends its own quota, never the owner's.
+pub const MAX_DEVICE_STATEMENTS: usize = 16;
+
+/// How far back a phone may branch: only from a statement this vault received
+/// in the last day. The branch rules settle concurrent changes; a branch from
+/// older history would let a phone rewrite settled changes. Root statements
+/// may branch from anywhere.
+pub const FORK_WINDOW_SECS: u64 = 24 * 3600;
 
 /// Most phones a genesis may name.
 pub const MAX_GENESIS_DEVICES: usize = 16;
@@ -424,6 +436,10 @@ pub fn verify_device(approval_key_hex: &str, text: &str, sig: &str) -> Result<()
 pub struct StoredStatement {
     pub text: String,
     pub signature: String,
+    /// When this vault received it (trusted time, Unix seconds); 0 for a
+    /// statement stored before this was kept.
+    #[serde(default)]
+    pub received_at: u64,
 }
 
 /// Every valid statement a vault has received for one holder, in the order
@@ -467,10 +483,15 @@ impl HolderRecord {
         })
     }
 
-    /// Add a statement. `Ok(true)` when stored, `Ok(false)` when already
-    /// known. Refused when it is not valid against the state at its `prev`
-    /// (which must be known), or names another holder.
-    pub fn apply(&mut self, s: &SignedStatement) -> Result<bool> {
+    /// Add a statement received at `now` (trusted time). `Ok(true)` when
+    /// stored, `Ok(false)` when already known. Refused when it is not valid
+    /// against the state at its `prev` (which must be known), or names another
+    /// holder. A phone-signed statement is also refused when the phone is not
+    /// enrolled in this vault's current record (a removal that reached a vault
+    /// is final there), when it branches from a statement received more than
+    /// [`FORK_WINDOW_SECS`] ago, or when the phone or the record is over its
+    /// quota. Root statements are never refused for these reasons.
+    pub fn apply(&mut self, s: &SignedStatement, now: u64) -> Result<bool> {
         let st = Statement::parse(&s.text)?;
         if st.holder_id != self.holder_id {
             return Err("holder record: the statement names another holder".into());
@@ -479,9 +500,6 @@ impl HolderRecord {
         let nodes = self.nodes()?;
         if nodes.iter().any(|n| n.hash == hash) {
             return Ok(false);
-        }
-        if self.statements.len() >= MAX_STATEMENTS {
-            return Err("holder record: too many statements for one holder".into());
         }
         match &st.prev {
             None => {
@@ -499,13 +517,78 @@ impl HolderRecord {
                     .ok_or("holder record: unknown prev: send the statements before it")?;
                 state.verify_signer(&st, &s.text, &s.signature)?;
                 state.extend(&st, &hash)?;
+                if let Signer::Device(signer) = &st.signer {
+                    self.check_phone_statement(&nodes, signer, prev, &st.kind, now)?;
+                }
             }
         }
         self.statements.push(StoredStatement {
             text: s.text.clone(),
             signature: s.signature.clone(),
+            received_at: now,
         });
         Ok(true)
+    }
+
+    /// The checks on a phone-signed statement beyond its validity at `prev`
+    /// (security review 2026-11-30).
+    fn check_phone_statement(
+        &self,
+        nodes: &[Node],
+        signer: &str,
+        prev: &str,
+        kind: &Kind,
+        now: u64,
+    ) -> Result<()> {
+        // Final here: a phone this vault's current record does not enroll
+        // signs nothing more, on any line.
+        let current = self
+            .resolve()?
+            .ok_or("holder record: send the genesis first")?;
+        if !current.state.devices.contains_key(signer) {
+            return Err(
+                "holder record: the signing phone is not enrolled in the holder's current record \
+                 (a removal that reached this vault is final here)"
+                    .into(),
+            );
+        }
+        // A branch starts only from recent history.
+        if prev != current.head() {
+            let received = self
+                .statements
+                .iter()
+                .find(|s| statement_hash(&s.text) == prev)
+                .map(|s| s.received_at)
+                .unwrap_or(0);
+            if received.saturating_add(FORK_WINDOW_SECS) < now {
+                return Err(
+                    "holder record: a phone may only branch from a statement this vault received \
+                     in the last day: build on the current head"
+                        .into(),
+                );
+            }
+        }
+        // Quotas: per phone, of any kind; per record, additions only.
+        let by_signer = nodes
+            .iter()
+            .filter(|n| matches!(&n.st.signer, Signer::Device(d) if d == signer))
+            .count();
+        if by_signer >= MAX_DEVICE_STATEMENTS {
+            return Err("holder record: this phone has signed as many statements as it may".into());
+        }
+        if !matches!(kind, Kind::RemoveDevice { .. }) {
+            let additions = nodes
+                .iter()
+                .filter(|n| {
+                    matches!(n.st.signer, Signer::Device(_))
+                        && !matches!(n.st.kind, Kind::RemoveDevice { .. })
+                })
+                .count();
+            if additions >= MAX_STATEMENTS {
+                return Err("holder record: too many statements for one holder".into());
+            }
+        }
+        Ok(())
     }
 
     fn nodes(&self) -> Result<Vec<Node>> {

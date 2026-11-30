@@ -87,8 +87,12 @@ pub(crate) fn put(holder_id: &str, statements: &[SignedStatement]) -> Result<Hol
         None => HolderRecord::new(holder_id)?,
     };
     let mut changed = false;
-    for s in statements {
-        changed |= record.apply(s)?;
+    if !statements.is_empty() {
+        // Trusted time: when this vault received them (the branch window).
+        let now = crate::now_secs().ok_or_else(|| crate::NO_TRUSTED_TIME.to_string())?;
+        for s in statements {
+            changed |= record.apply(s, now)?;
+        }
     }
     if changed {
         let bytes = serde_json::to_vec(&record).map_err(|e| format!("serialise holder record: {e}"))?;
