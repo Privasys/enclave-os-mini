@@ -107,7 +107,17 @@ pub(crate) fn handle_update_policy(
                     new_policy.principals.managers.len()
                 ),
             ),
-            Err(_) => ("UpdatePolicy", String::new()),
+            Err(_) => match v2::holder_removal(&record.policy, &new_policy) {
+                Ok(rules) => (
+                    "RemoveHolders",
+                    format!(
+                        "holders removed: {} managers -> {}; Approvals removed from rules {rules:?}",
+                        record.policy.principals.managers.len(),
+                        new_policy.principals.managers.len()
+                    ),
+                ),
+                Err(_) => ("UpdatePolicy", String::new()),
+            },
         },
     };
     record.policy = new_policy;

@@ -29,6 +29,40 @@ fn holder_key(holder_id: &str) -> Vec<u8> {
     format!("holder:{holder_id}").into_bytes()
 }
 
+/// Marks a holder that some key's policy on this vault has named. Only such
+/// a holder's record may be delivered on its own (§13.5): keys are created
+/// under the control plane's grants, so the number of holders a vault keeps
+/// records for is bounded by its keys.
+fn named_key(holder_id: &str) -> Vec<u8> {
+    format!("holder-named:{holder_id}").into_bytes()
+}
+
+/// Notes every holder `policy` names. Called whenever a key record is saved;
+/// a holder once named stays noted.
+pub(crate) fn note_named(store: &SealedKvStore, policy: &KeyPolicy) -> Result<(), String> {
+    let people = core::iter::once(&policy.principals.owner)
+        .chain(&policy.principals.managers)
+        .chain(&policy.principals.auditors);
+    for p in people {
+        if let Principal::Holder { holder_id } = p {
+            let k = named_key(holder_id);
+            if store.get(&k).map_err(|e| format!("kv get failed: {e}"))?.is_none() {
+                store.put(&k, b"1").map_err(|e| format!("kv put failed: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_named(holder_id: &str) -> Result<bool, String> {
+    let kv = enclave_os_kvstore::kv_store().ok_or_else(|| "kv store not initialised".to_string())?;
+    let store = kv.lock().map_err(|_| "kv store lock poisoned".to_string())?;
+    Ok(store
+        .get(&named_key(holder_id))
+        .map_err(|e| format!("kv get failed: {e}"))?
+        .is_some())
+}
+
 fn load(store: &SealedKvStore, holder_id: &str) -> Result<Option<HolderRecord>, String> {
     match store
         .get(&holder_key(holder_id))
@@ -84,9 +118,26 @@ fn record_response(record: &HolderRecord) -> VaultResponse {
 }
 
 /// `PutHolderStatements` (wire formats §13.5).
-pub(crate) fn handle_put(holder_id: &str, statements: &[SignedStatement]) -> VaultResponse {
+pub(crate) fn handle_put(
+    holder_id: &str,
+    statements: &[SignedStatement],
+    ctx: &enclave_os_common::modules::RequestContext,
+) -> VaultResponse {
     if statements.is_empty() {
         return VaultResponse::Error("PutHolderStatements names no statements".into());
+    }
+    // A signed-in caller, for a holder some key here names (§13.5).
+    if ctx.oidc_claims.is_none() {
+        return VaultResponse::Error("PutHolderStatements needs a signed-in caller".into());
+    }
+    match is_named(holder_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return VaultResponse::Error(
+                "no key on this vault names this holder: add it to a key's policy first".into(),
+            )
+        }
+        Err(e) => return VaultResponse::Error(e),
     }
     match put(holder_id, statements) {
         Ok(record) => record_response(&record),
@@ -105,6 +156,46 @@ pub(crate) fn handle_get(holder_id: &str) -> VaultResponse {
 // ---------------------------------------------------------------------------
 //  Write-time checks (wire formats §13.1, §13.2)
 // ---------------------------------------------------------------------------
+
+/// A holder whose approval a rule requires also guards every change of the
+/// rules (§13.8): every rule that lets a person `UpdatePolicy` has an
+/// `Approvals` condition naming it. Otherwise a sign-in alone could change
+/// the rules and drop the holder, and pinning would protect nothing.
+fn check_guards_rule_changes(policy: &KeyPolicy) -> Result<(), String> {
+    use crate::types::Operation;
+    let approvals_from = |rule: &crate::types::OperationRule| -> BTreeSet<String> {
+        rule.requires
+            .iter()
+            .filter_map(|c| match c {
+                Condition::Approvals { from, .. } => Some(from),
+                _ => None,
+            })
+            .flatten()
+            .map(|r| format!("{r:?}"))
+            .collect()
+    };
+    let used: BTreeSet<String> = policy.operations.iter().flat_map(approvals_from).collect();
+    if used.is_empty() {
+        return Ok(());
+    }
+    for (i, rule) in policy.operations.iter().enumerate() {
+        let person = rule
+            .principals
+            .iter()
+            .any(|p| matches!(p, PrincipalRef::Owner | PrincipalRef::Manager(_) | PrincipalRef::Auditor(_)));
+        if !person || !rule.ops.contains(&Operation::UpdatePolicy) {
+            continue;
+        }
+        let here = approvals_from(rule);
+        if let Some(missing) = used.iter().find(|r| !here.contains(*r)) {
+            return Err(format!(
+                "rule {i} lets a person change the rules without the approval of {missing}, \
+                 whose approval another rule requires: a holder must also approve rule changes"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The principal a person slot names, if the slot exists.
 fn slot(policy: &KeyPolicy, r: PrincipalRef) -> Option<&Principal> {
@@ -132,6 +223,10 @@ pub fn check_policy(policy: &KeyPolicy) -> Result<(), String> {
             return Err("a Holder principal may sit only in owner, managers or auditors".into());
         }
     }
+    // Who calls for a key a holder owns is not decided (§13.1): not yet.
+    if matches!(policy.principals.owner, Principal::Holder { .. }) {
+        return Err("a Holder may not own a key in this build: name it as a manager".into());
+    }
     let people = core::iter::once(&policy.principals.owner)
         .chain(&policy.principals.managers)
         .chain(&policy.principals.auditors);
@@ -140,6 +235,7 @@ pub fn check_policy(policy: &KeyPolicy) -> Result<(), String> {
             check_holder_id(holder_id)?;
         }
     }
+    check_guards_rule_changes(policy)?;
     for rule in &policy.operations {
         for c in &rule.requires {
             let Condition::Approvals {

@@ -607,7 +607,8 @@ pub fn evaluate_policy_update(
         && changed.iter().all(|f| matches!(f, PolicyField::Managers | PolicyField::Operations))
         && !m.immutable.contains(&PolicyField::Managers)
         && !m.immutable.contains(&PolicyField::Operations)
-        && crate::v2::holder_addition(old, new).is_ok()
+        && (crate::v2::holder_addition(old, new).is_ok()
+            || crate::v2::holder_removal(old, new).is_ok())
     {
         changed.clear();
     }

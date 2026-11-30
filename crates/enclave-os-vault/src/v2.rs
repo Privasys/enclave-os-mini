@@ -730,6 +730,84 @@ pub fn holder_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, S
     Ok(added)
 }
 
+/// Whether `new` differs from `old` only by removing pinned wallet holders
+/// (wire formats §13.9), the reverse of [`holder_addition`]: some `Approvals`
+/// conditions from holder slots dropped from rules, and zero or more `Holder`
+/// principals dropped from the end of the managers. Nothing else changes.
+/// `old` must have every holder guard rule changes (§13.8), so the key's
+/// `UpdatePolicy` rule already requires the holders' own approval of this
+/// change: the owner's sign-in alone cannot remove a holder. Returns the
+/// indices of the rules that lost a condition.
+pub fn holder_removal(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
+    use crate::types::Principal;
+
+    // The guard that makes the holders approve this very change.
+    crate::holder::check_policy(old).map_err(|e| format!("the current policy: {e}"))?;
+    let strip = |p: &KeyPolicy| -> Result<serde_json::Value, String> {
+        let mut v = serde_json::to_value(p).map_err(|e| format!("serialise policy: {e}"))?;
+        if let Some(o) = v.as_object_mut() {
+            o.remove("operations");
+            if let Some(ps) = o.get_mut("principals").and_then(|ps| ps.as_object_mut()) {
+                ps.remove("managers");
+            }
+        }
+        Ok(v)
+    };
+    if strip(old)? != strip(new)? {
+        return Err("only the managers and the operation rules may change in a holder removal".into());
+    }
+    let (om, nm) = (&old.principals.managers, &new.principals.managers);
+    if nm.len() > om.len() || om[..nm.len()] != nm[..] {
+        return Err("a holder removal keeps the other managers, in order, and drops from the end".into());
+    }
+    if !om[nm.len()..].iter().all(|p| matches!(p, Principal::Holder { .. })) {
+        return Err("a holder removal removes holders only".into());
+    }
+    let holder_slot = |r: &PrincipalRef| match r {
+        PrincipalRef::Manager(i) => matches!(om.get(*i as usize), Some(Principal::Holder { .. })),
+        _ => false,
+    };
+    if old.operations.len() != new.operations.len() {
+        return Err("a holder removal keeps every rule, in order".into());
+    }
+    let mut removed = Vec::new();
+    for (i, (o, n)) in old.operations.iter().zip(new.operations.iter()).enumerate() {
+        if o.ops != n.ops || o.principals != n.principals {
+            return Err(format!("rule {i}: a holder removal keeps its operations and principals"));
+        }
+        if o.requires == n.requires {
+            continue;
+        }
+        // `n.requires` is `o.requires` with some holder Approvals left out.
+        let mut kept = n.requires.iter().peekable();
+        for c in &o.requires {
+            if kept.peek() == Some(&c) {
+                kept.next();
+                continue;
+            }
+            match c {
+                Condition::Approvals { from, .. } if !from.is_empty() && from.iter().all(holder_slot) => {}
+                _ => {
+                    return Err(format!(
+                        "rule {i}: a holder removal may only drop Approvals from holder slots"
+                    ))
+                }
+            }
+        }
+        if kept.next().is_some() {
+            return Err(format!("rule {i}: a holder removal only drops conditions"));
+        }
+        removed.push(i);
+    }
+    if removed.is_empty() && nm.len() == om.len() {
+        return Err("a holder removal removes something".into());
+    }
+    // No rule may still name a removed slot, and the holders that stay must
+    // still guard rule changes.
+    crate::holder::check_policy(new).map_err(|e| format!("the new policy: {e}"))?;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,16 +1196,83 @@ mod tests {
         let mut v = base.clone();
         v["operations"][3]["principals"] = serde_json::json!(["Owner"]);
         refused(v, "principal dropped");
-        // A condition removed (the reverse).
+        // The reverse is not an addition (it is a removal, §13.9).
         let (o, n) = (with_holder(&old), old.clone());
         assert!(holder_addition(&typed(&o), &typed(&n)).is_err(), "removal");
-        assert!(owner_update(&o, &n).is_err(), "removal");
+        assert!(holder_removal(&typed(&o), &typed(&n)).is_ok(), "removal");
         // Managers or Operations frozen.
         for f in ["Managers", "Operations"] {
             let mut frozen = old.clone();
             frozen["mutability"]["immutable"] = serde_json::json!(["Owner", f]);
             assert!(owner_update(&frozen, &with_holder(&frozen)).is_err(), "{f} frozen");
         }
+    }
+
+    // ---- Formats §13.9: an owner may remove a holder, with its approval ----
+
+    #[test]
+    fn an_owner_may_remove_a_holder() {
+        // Rule 3 lets the owner change the rules, and requires the holder:
+        // the removal itself needs the holder's approval (checked by the
+        // rule, not here).
+        let old = with_holder(&open_app_key());
+        let new = open_app_key();
+        assert_eq!(holder_removal(&typed(&old), &typed(&new)).unwrap(), vec![3]);
+        owner_update(&old, &new).unwrap();
+        // A manager may not.
+        assert!(crate::policy::evaluate_policy_update(
+            &typed(&old),
+            &typed(&new),
+            crate::policy::CallerRole::Manager
+        )
+        .is_err());
+        // One of two holders: the other stays, still guarding rule changes.
+        let mut two = open_app_key();
+        two["principals"]["managers"].as_array_mut().unwrap().extend([holder('a'), holder('b')]);
+        two["operations"][3]["requires"].as_array_mut().unwrap().extend([approvals(&[1]), approvals(&[2])]);
+        let mut one = open_app_key();
+        one["principals"]["managers"].as_array_mut().unwrap().push(holder('a'));
+        one["operations"][3]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        assert_eq!(holder_removal(&typed(&two), &typed(&one)).unwrap(), vec![3]);
+        owner_update(&two, &one).unwrap();
+    }
+
+    #[test]
+    fn anything_but_a_holder_removal_is_refused() {
+        let old = with_holder(&tightened(&open_app_key()));
+        let refused = |new: serde_json::Value, why: &str| {
+            assert!(holder_removal(&typed(&old), &typed(&new)).is_err(), "{why}");
+            assert!(owner_update(&old, &new).is_err(), "{why}");
+        };
+        // The step-up dropped too.
+        refused(open_app_key(), "step-up dropped alongside");
+        // The holder dropped from the managers while a rule still names it.
+        let mut v = old.clone();
+        v["principals"]["managers"].as_array_mut().unwrap().pop();
+        refused(v, "slot still named");
+        // The condition dropped from the delete rule but not from... a rule
+        // left letting the owner change the rules without the holder.
+        let mut half = with_holder(&tightened(&open_app_key()));
+        half["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        let mut v = half.clone();
+        v["operations"][3]["requires"].as_array_mut().unwrap().pop();
+        assert!(holder_removal(&typed(&half), &typed(&v)).is_err(), "update rule left unguarded");
+        // Another field changed alongside.
+        let mut v = tightened(&open_app_key());
+        v["lifecycle"]["ttl_seconds"] = serde_json::json!(3600);
+        refused(v, "lifecycle changed");
+        // The other manager removed.
+        let mut v = tightened(&open_app_key());
+        v["principals"]["managers"] = serde_json::json!([]);
+        v["operations"][2]["principals"] = serde_json::json!(["Owner"]);
+        refused(v, "approver manager removed");
+        // A policy where a holder did not guard rule changes: no removal.
+        let mut unguarded = tightened(&open_app_key());
+        unguarded["principals"]["managers"].as_array_mut().unwrap().push(holder('a'));
+        unguarded["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
+        let mut v = unguarded.clone();
+        v["operations"][1]["requires"].as_array_mut().unwrap().pop();
+        assert!(holder_removal(&typed(&unguarded), &typed(&v)).is_err(), "old policy unguarded");
     }
 }
 

@@ -150,7 +150,7 @@ impl EnclaveModule for VaultModule {
             VaultRequest::PutHolderStatements {
                 holder_id,
                 statements,
-            } => holder::handle_put(&holder_id, &statements),
+            } => holder::handle_put(&holder_id, &statements, ctx),
             VaultRequest::GetHolderRecord { holder_id } => holder::handle_get(&holder_id),
             VaultRequest::CanonicalisePolicy { policy } => match v2::canonical_policy(policy.get()) {
                 Ok(c) => VaultResponse::CanonicalPolicy {
@@ -404,6 +404,7 @@ pub(crate) fn audit_and_save(
         .map_err(|_| VaultResponse::Error("kv store lock poisoned".into()))?;
     audit::append(&store, record, op, caller, decision, reason)
         .map_err(|e| VaultResponse::Error(format!("audit append: {e}")))?;
+    holder::note_named(&store, &record.policy).map_err(VaultResponse::Error)?;
     let bytes = serde_json::to_vec(record)
         .map_err(|e| VaultResponse::Error(format!("serialise record: {e}")))?;
     store
@@ -1222,7 +1223,17 @@ mod tombstone_tests {
         let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(root.sign(text.as_bytes()));
         let st = enclave_os_holder::SignedStatement { text: text.clone(), signature };
         let head = enclave_os_holder::statement_hash(&text);
-        match holder::handle_put(&id, &[st]) {
+        // Not signed in, or a holder no key names: refused, nothing stored.
+        let mut anonymous = ctx("alice");
+        anonymous.oidc_claims = None;
+        let e = err(holder::handle_put(&id, &[st.clone()], &anonymous));
+        assert!(e.contains("signed-in"), "{e}");
+        let e = err(holder::handle_put(&id, &[st.clone()], &ctx("alice")));
+        assert!(e.contains("no key on this vault names this holder"), "{e}");
+        assert!(matches!(holder::handle_get(&id), VaultResponse::HolderRecord { head: None, .. }));
+        // Once a key's policy names it, a signed-in caller may deliver it.
+        holder::note_named(&kv().unwrap().lock().unwrap(), &holder_policy_for(&id)).unwrap();
+        match holder::handle_put(&id, &[st], &ctx("alice")) {
             VaultResponse::HolderRecord { head: h, .. } => assert_eq!(h.as_deref(), Some(head.as_str())),
             other => panic!("{}", serde_json::to_string(&other).unwrap()),
         }
@@ -1235,11 +1246,15 @@ mod tombstone_tests {
 
     /// alice calls; her wallet (managers[0]) must approve a delete.
     fn holder_policy(h: &TestHolder) -> KeyPolicy {
+        holder_policy_for(&h.id)
+    }
+
+    fn holder_policy_for(id: &str) -> KeyPolicy {
         serde_json::from_value(serde_json::json!({
             "version": 1,
             "principals": {
                 "owner": {"Oidc": {"issuer": "https://privasys.id", "sub": "alice", "required_roles": []}},
-                "managers": [{"Holder": {"holder_id": h.id}}], "auditors": [], "tees": []
+                "managers": [{"Holder": {"holder_id": id}}], "auditors": [], "tees": []
             },
             "operations": [{"ops": ["DeleteKey"], "principals": ["Owner"],
                 "requires": [{"Approvals": {"from": [{"Manager": 0}], "min_distinct": 1, "distinct_from_proposer": false}}]}]
@@ -1371,6 +1386,28 @@ mod tombstone_tests {
         let mut short = ok.clone();
         short.principals.managers[0] = Principal::Holder { holder_id: "abc".into() };
         assert!(holder::check_policy(&short).is_err());
+        // A holder may not own a key in this build (§13.1).
+        let mut owned = ok.clone();
+        owned.principals.owner = Principal::Holder { holder_id: h.id.clone() };
+        assert!(holder::check_policy(&owned).unwrap_err().contains("may not own"));
+        // A holder must also approve rule changes (§13.8): a rule letting the
+        // owner UpdatePolicy without it is refused, with it accepted.
+        let step_up = Condition::OidcStepUp {
+            required_amr: vec!["webauthn".into()],
+            operation_bound: true,
+            fresh_for_seconds: 300,
+            binding: 2,
+        };
+        let mut open_rules = ok.clone();
+        open_rules.operations.push(crate::types::OperationRule {
+            ops: vec![crate::types::Operation::UpdatePolicy],
+            principals: vec![PrincipalRef::Owner],
+            requires: vec![step_up.clone()],
+        });
+        assert!(holder::check_policy(&open_rules).unwrap_err().contains("must also approve rule changes"));
+        let mut guarded = open_rules.clone();
+        guarded.operations[1].requires.push(ok.operations[0].requires[0].clone());
+        holder::check_policy(&guarded).unwrap();
         // The policy survives the vault's canonical form unchanged.
         let stored = normalise_policy(ok);
         let c = v2::canonical_policy(&serde_json::to_string(&stored).unwrap()).unwrap();
