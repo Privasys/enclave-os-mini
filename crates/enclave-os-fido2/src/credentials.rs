@@ -127,6 +127,13 @@ pub fn list_credentials(rp_id: &str, user_handle: &str) -> Result<Vec<String>, S
 // ---------------------------------------------------------------------------
 //  AAGUID allowlist
 // ---------------------------------------------------------------------------
+//
+// Not a security boundary (security sweep 2026-12-01, LOW): registration takes
+// "none" attestation, so the AAGUID is whatever the authenticator says, and
+// any authenticator can claim the Privasys Wallet's. The list steers which
+// authenticators are offered and accepted in normal use; nothing may rely on
+// it to prove a credential lives in the Wallet. That needs the platform's key
+// attestation checked at registration (planned with pinned wallet holders).
 
 /// Privasys Wallet AAGUID: f47ac10b-58cc-4372-a567-0e02b2c3d479
 pub const PRIVASYS_WALLET_AAGUID: [u8; 16] = [
