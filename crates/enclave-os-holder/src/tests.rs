@@ -85,8 +85,7 @@ fn text(
     body: &str,
     at: u64,
 ) -> String {
-    // `at` is seconds after the test clock: root statements must be dated
-    // near the vault's time (ROOT_SKEW_SECS).
+    // `at` is seconds after the test clock.
     format!("{STATEMENT_DOMAIN}\n{hid}\n{seq}\n{prev}\n{kind}\n{epoch}\n{signer}\n{body}\n{}", NOW + at)
 }
 
@@ -416,19 +415,17 @@ fn the_root_beats_phones() {
     assert!(r.state.devices.contains_key(&b.id()) && !r.state.devices.contains_key(&a.id()));
 }
 
-// §7.1 rule 1, between two root lines: the earlier issued_at.
+// §7.1 rule 1, between two root lines: the one this vault received first,
+// whatever their dates (a signer chooses its issued_at).
 #[test]
-fn between_root_lines_the_earlier_wins() {
+fn between_root_lines_the_first_received_wins() {
     let (root, a, b, mut rec, gh) = holder();
     let hid = rec.holder_id.clone();
-    let late = text(&hid, 1, &gh, "remove_device", 0, "root", &a.id(), 30);
-    let early = text(&hid, 1, &gh, "remove_device", 0, "root", &b.id(), 20);
-    rec.apply(&root.sign(&late), NOW).unwrap();
-    rec.apply(&root.sign(&early), NOW).unwrap();
-    assert_eq!(
-        rec.resolve().unwrap().unwrap().head(),
-        statement_hash(&early)
-    );
+    let first = text(&hid, 1, &gh, "remove_device", 0, "root", &a.id(), 30);
+    let backdated = text(&hid, 1, &gh, "remove_device", 0, "root", &b.id(), 0);
+    rec.apply(&root.sign(&first), NOW).unwrap();
+    rec.apply(&root.sign(&backdated), NOW).unwrap();
+    assert_eq!(rec.resolve().unwrap().unwrap().head(), statement_hash(&first));
 }
 
 // §7.1 rule 3: two unrelated phone lines; the first received stands.
@@ -643,29 +640,20 @@ fn a_full_record_still_takes_removals_and_the_recovery_phrase() {
     assert!(rec.apply(&root.sign(&r), NOW).unwrap());
 }
 
-// Wallet's review 2026-12-01: rule 1 orders root lines by issued_at, so a new
-// root statement must be dated near the vault's time; a whole record
-// delivered to an empty vault is history and keeps its dates.
+// Wallet's review 2026-12-01: root statements reach a vault whenever the
+// record is next carried there. A removal signed by the root weeks ago is
+// taken, and wins over the phones' line, when it finally arrives.
 #[test]
-fn a_root_statement_cannot_be_backdated() {
-    let (root, a, _b, mut rec, gh) = holder();
+fn a_root_statement_delivered_late_is_taken() {
+    let (root, a, b, mut rec, gh) = holder();
     let hid = rec.holder_id.clone();
-    let own = text(&hid, 1, &gh, "remove_device", 0, "root", &a.id(), 300);
-    assert!(rec.apply(&root.sign(&own), NOW + 300).unwrap());
-    // A root line dated before it, sent now: refused.
-    let backdated = text(&hid, 1, &gh, "add_device", 0, "root", &Phone::new().body(), 200);
-    let e = rec.apply(&root.sign(&backdated), NOW + 300 + ROOT_SKEW_SECS + 1).unwrap_err();
-    assert!(e.contains("dated within"), "{e}");
-    // Dated in the future: refused too.
-    let ahead = text(&hid, 2, &statement_hash(&own), "add_device", 0, "root", &Phone::new().body(), 300 + 2 * ROOT_SKEW_SECS);
-    assert!(rec.apply(&root.sign(&ahead), NOW + 300).is_err());
-    // The same old statements delivered as history to an empty record: kept.
-    let mut fresh = HolderRecord::new(&hid).unwrap();
-    for s in &rec.statements {
-        let s = SignedStatement { text: s.text.clone(), signature: s.signature.clone() };
-        assert!(fresh.apply_history(&s, NOW + 90 * FORK_WINDOW_SECS).unwrap());
-    }
-    assert_eq!(fresh.resolve().unwrap().unwrap().head(), statement_hash(&own));
+    let by_phone = text(&hid, 1, &gh, "add_device", 0, &a.id(), &Phone::new().body(), 10);
+    assert!(rec.apply(&a.sign(&by_phone), NOW).unwrap());
+    let removal = text(&hid, 1, &gh, "remove_device", 0, "root", &a.id(), 5);
+    assert!(rec.apply(&root.sign(&removal), NOW + 30 * FORK_WINDOW_SECS).unwrap());
+    let r = rec.resolve().unwrap().unwrap();
+    assert_eq!(r.head(), statement_hash(&removal));
+    assert!(r.state.devices.contains_key(&b.id()) && !r.state.devices.contains_key(&a.id()));
 }
 
 // Wallet's rule 2026-12-01: a removed phone is never added back on its line.

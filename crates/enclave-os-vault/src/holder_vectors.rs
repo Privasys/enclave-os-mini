@@ -136,15 +136,12 @@ fn compute() -> Value {
     let around = text(&hid, 1, &gh, "remove_device", &b.id(), &a.id(), 130);
     let d = Phone::new();
     let old_branch = text(&hid, 1, &gh, "add_device", &a.id(), &d.body(), 140);
-    let backdated = text(&hid, 1, &gh, "remove_device", "root", &b.id(), 145);
     let re_add = text(&hid, 3, &head, "add_device", &a.id(), &b.body(), 146);
     let refused = vec![
         json!({"name": "a removed phone branches around its removal", "step":
                step(&around, b.sign(&around), NOW, "refused", "final here")}),
         json!({"name": "an enrolled phone branches from a statement received more than a day ago", "step":
                step(&old_branch, a.sign(&old_branch), NOW + FORK_WINDOW_SECS + 1, "refused", "last day")}),
-        json!({"name": "a backdated root statement (dated far from the vault's time)", "step":
-               step(&backdated, root_sign(&backdated), NOW, "refused", "dated within")}),
         json!({"name": "a removed phone added back", "step":
                step(&re_add, a.sign(&re_add), NOW, "refused", "never added back")}),
     ];
@@ -174,16 +171,20 @@ fn compute() -> Value {
         seq += 1;
     }
 
-    // Recovery: the root branches from the genesis, days later, and wins; an
-    // approval naming the old head is then on a losing line.
-    // Dated when it is sent: a root statement must be within ROOT_SKEW_SECS
-    // of the vault's time.
-    let back = text(&hid, 1, &gh, "remove_device", "root", &a.id(), NOW + 30 * FORK_WINDOW_SECS);
+    // Recovery: the root branches from the genesis and reaches the vault 30
+    // days after it was signed; it is taken and wins, and an approval naming
+    // the old head is then on a losing line. A second root line received
+    // after it loses, though it is dated earlier: between root lines the
+    // first received wins, never the earlier issued_at (§7.1 rule 1).
+    let back = text(&hid, 1, &gh, "remove_device", "root", &a.id(), 150);
+    let backdated = text(&hid, 1, &gh, "remove_device", "root", &b.id(), 101);
     let recovery = json!({
         "step": step(&back, root_sign(&back), NOW + 30 * FORK_WINDOW_SECS, "accepted", ""),
         "head_after": statement_hash(&back),
         "approval_on_the_old_line": {"device_id": c.id(), "holder_head": head, "text": approval_text,
             "signature": c.sign(&approval_text), "expect": "refused", "error_contains": "losing line"},
+        "a_root_line_received_later": step(&backdated, root_sign(&backdated), NOW + 30 * FORK_WINDOW_SECS + 1, "accepted", ""),
+        "head_after_both": statement_hash(&back),
     });
 
     json!({
@@ -293,4 +294,6 @@ fn the_published_holder_vectors_hold() {
     check_step(&mut back, &v["recovery_after_record"]["step"]);
     assert_eq!(back.resolve().unwrap().unwrap().head(), v["recovery_after_record"]["head_after"].as_str().unwrap());
     check_approval(&back, &v["recovery_after_record"]["approval_on_the_old_line"]);
+    check_step(&mut back, &v["recovery_after_record"]["a_root_line_received_later"]);
+    assert_eq!(back.resolve().unwrap().unwrap().head(), v["recovery_after_record"]["head_after_both"].as_str().unwrap());
 }

@@ -52,11 +52,6 @@ pub const MAX_DEVICE_STATEMENTS: usize = 16;
 /// may branch from anywhere.
 pub const FORK_WINDOW_SECS: u64 = 24 * 3600;
 
-/// How far a new root statement's `issued_at` may be from the receiving
-/// vault's trusted time (Wallet's review, 2026-12-01): rule 1 orders root
-/// lines by that date, so it must not be chosen freely.
-pub const ROOT_SKEW_SECS: u64 = 600;
-
 /// Most phones a genesis may name.
 pub const MAX_GENESIS_DEVICES: usize = 16;
 
@@ -503,23 +498,11 @@ impl HolderRecord {
     /// enrolled in this vault's current record (a removal that reached a vault
     /// is final there), when it branches from a statement received more than
     /// [`FORK_WINDOW_SECS`] ago, or when the phone or the record is over its
-    /// quota. Root statements are never refused for these reasons, but a root
-    /// statement must be dated within [`ROOT_SKEW_SECS`] of `now`: rule 1
-    /// orders root lines by their first root statement's `issued_at`, so a
-    /// backdated one would beat the owner's earlier root line.
+    /// quota. Root statements are never refused for these reasons, nor for
+    /// their date: they reach a vault whenever the record is next carried
+    /// there, which can be days after they were signed, and rule 1 orders
+    /// root lines by when this vault received them, never by `issued_at`.
     pub fn apply(&mut self, s: &SignedStatement, now: u64) -> Result<bool> {
-        self.apply_at(s, now, false)
-    }
-
-    /// [`HolderRecord::apply`] for a whole record delivered to a vault that
-    /// holds none of it yet (a key moving to new vaults): its root statements
-    /// are history, so their dates are not checked against `now`. The vault
-    /// uses this only while the record it holds is empty.
-    pub fn apply_history(&mut self, s: &SignedStatement, now: u64) -> Result<bool> {
-        self.apply_at(s, now, true)
-    }
-
-    fn apply_at(&mut self, s: &SignedStatement, now: u64, history: bool) -> Result<bool> {
         let st = Statement::parse(&s.text)?;
         if st.holder_id != self.holder_id {
             return Err("holder record: the statement names another holder".into());
@@ -545,14 +528,8 @@ impl HolderRecord {
                     .ok_or("holder record: unknown prev: send the statements before it")?;
                 state.verify_signer(&st, &s.text, &s.signature)?;
                 state.extend(&st, &hash)?;
-                match &st.signer {
-                    Signer::Device(signer) => self.check_phone_statement(&nodes, signer, prev, &st.kind, now)?,
-                    Signer::Root if !history && st.issued_at.abs_diff(now) > ROOT_SKEW_SECS => {
-                        return Err(format!(
-                            "holder record: a root statement must be dated within {ROOT_SKEW_SECS} s of this vault's time"
-                        ));
-                    }
-                    Signer::Root => {}
+                if let Signer::Device(signer) = &st.signer {
+                    self.check_phone_statement(&nodes, signer, prev, &st.kind, now)?;
                 }
             }
         }
@@ -751,7 +728,11 @@ fn best_line(nodes: &[Node], children: &BTreeMap<&str, Vec<usize>>, from: usize)
 /// the one received first, so a tie keeps it (rule 3).
 fn beats(nodes: &[Node], a: &[usize], b: &[usize]) -> bool {
     // Rule 1: a line with a root statement beats one without; between two,
-    // the earlier issued_at of its first root statement, then the lower hash.
+    // the line whose first root statement this vault received first. Node
+    // indices are the order received. A statement's issued_at is chosen by
+    // its signer, so it never decides (Wallet's review 2026-12-01: a date
+    // check refused root statements that reach a vault late, as a recovery
+    // or a removal carried days later does).
     let first_root = |l: &[usize]| {
         l.iter()
             .copied()
@@ -760,10 +741,7 @@ fn beats(nodes: &[Node], a: &[usize], b: &[usize]) -> bool {
     match (first_root(a), first_root(b)) {
         (Some(_), None) => return true,
         (None, Some(_)) => return false,
-        (Some(ra), Some(rb)) => {
-            let (na, nb) = (&nodes[ra], &nodes[rb]);
-            return (na.st.issued_at, &na.hash) < (nb.st.issued_at, &nb.hash);
-        }
+        (Some(ra), Some(rb)) => return ra < rb,
         (None, None) => {}
     }
     // Rule 2: a removal on one line voids what the removed phone signed on

@@ -90,12 +90,8 @@ pub(crate) fn put(holder_id: &str, statements: &[SignedStatement]) -> Result<Hol
     if !statements.is_empty() {
         // Trusted time: when this vault received them (the branch window).
         let now = crate::now_secs().ok_or_else(|| crate::NO_TRUSTED_TIME.to_string())?;
-        // A vault holding none of this record takes a whole delivered record
-        // as history (a key moving here): its root statements keep their
-        // dates. Afterwards, a new root statement must be dated near now.
-        let history = record.statements.is_empty();
         for s in statements {
-            changed |= if history { record.apply_history(s, now)? } else { record.apply(s, now)? };
+            changed |= record.apply(s, now)?;
         }
     }
     if changed {
