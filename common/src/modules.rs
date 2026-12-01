@@ -128,6 +128,12 @@ pub struct RequestContext {
     /// ceremony routes, where the session token issued is bound to it;
     /// `None` elsewhere.
     pub app_name: Option<String>,
+
+    /// The raw bearer token of the request, on the data route only (wire
+    /// formats §15.3). A module that names its own providers (the vault, per
+    /// key) verifies it itself; `oidc_claims` carries only what the core
+    /// verified against its own default provider. Never trusted unverified.
+    pub bearer: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

@@ -777,6 +777,7 @@ mod module_tests {
             attestation: "none".into(),
             fido2_user: None,
             app_name: None,
+            bearer: None,
             oidc_claims,
         }
     }

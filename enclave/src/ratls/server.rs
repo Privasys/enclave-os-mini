@@ -437,6 +437,7 @@ impl IngressServer {
                             oidc_claims: None,
                             fido2_user: None,
                             app_name: None,
+                            bearer: None,
                         };
                         match self.run_request(conn_id, http_req, base_ctx, close) {
                             Some(result) => result,
@@ -1379,6 +1380,17 @@ fn verify_auth_header(
     verify_oidc_token(token).ok()
 }
 
+/// The `iss` a JWT's payload claims, read WITHOUT verifying anything. Used
+/// only to choose whether the core refuses a failed token (its own provider's)
+/// or passes it on for a module to verify (another provider's): never to
+/// trust a claim. `None` when the token is not a readable JWT.
+fn unverified_issuer(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = crate::sessionrelay::b64_decode(payload)?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("iss")?.as_str().map(|s| s.to_string())
+}
+
 /// Check monitoring role requirement.  Returns `Some(claims)` if auth
 /// passes (or OIDC is not configured), `None` if auth fails.
 fn require_monitoring(
@@ -1580,6 +1592,7 @@ fn handle_fido2_request(
         oidc_claims,
         fido2_user,
         app_name,
+        bearer: None,
     };
 
     // Inject the endpoint path as the serde `"type"` discriminator so
@@ -1659,14 +1672,21 @@ fn handle_data_request_http(
 ) -> HttpHandleResult {
     use enclave_os_common::protocol::{Request, Response};
 
-    // Extract auth from the Authorization header.
-    let oidc_claims = if crate::oidc_config().is_some() {
+    // Extract auth from the Authorization header. A token of the default
+    // provider that fails is refused here, as before. A token naming another
+    // issuer is passed on unverified (`bearer`, no claims): a module that names
+    // its own providers (the vault, per key, wire formats §15.3) verifies it
+    // itself, and every other module sees an unauthenticated request.
+    let oidc_claims = if let Some(config) = crate::oidc_config() {
         match verify_auth_header(http_req) {
             Some(claims) => Some(claims),
-            None if http_req.authorization.is_some() => {
-                return HttpHandleResult::err(401, "invalid or expired token");
-            }
-            None => None,
+            None => match http_req.authorization.as_deref() {
+                None => None,
+                Some(token) => match unverified_issuer(token) {
+                    Some(iss) if iss != config.issuer => None,
+                    _ => return HttpHandleResult::err(401, "invalid or expired token"),
+                },
+            },
         }
     } else {
         None
@@ -1679,6 +1699,7 @@ fn handle_data_request_http(
         oidc_claims,
         fido2_user: None,
         app_name: None,
+        bearer: http_req.authorization.clone(),
     };
 
     let req = Request::Data(http_req.body.clone());
@@ -1759,6 +1780,7 @@ fn handle_rpc_request(
         oidc_claims,
         fido2_user: None,
         app_name: None,
+        bearer: None,
     };
 
     // GET /rpc/<app>/schema → wasm_schema envelope
@@ -1917,6 +1939,7 @@ fn handle_mcp_tools_request(
         oidc_claims,
         fido2_user: None,
         app_name: None,
+        bearer: None,
     };
 
     const PREFIX: &str = "/api/v1/mcp/tools";
