@@ -1,6 +1,6 @@
 # Enclave Vaults: wire formats
 
-The exact formats the vault (`crates/enclave-os-vault`) computes and checks for vault identity, owner approvals, policy digests, renewals and deletions. Section numbers are stable, so code comments cite them as "vault wire formats §N"; numbers without a section here are not used. [vault.md](vault.md) describes the vault as a whole.
+The exact formats the vault (`crates/enclave-os-vault`) computes and checks for vault identity, owner approvals, policy digests, renewals and deletions, holder records, hardware pinning, providers and security keys, and app approvals. Section numbers are stable, so code comments cite them as "vault wire formats §N"; numbers without a section here are not used. [vault.md](vault.md) describes the vault as a whole.
 
 ## 0. Conventions
 
@@ -25,7 +25,7 @@ The exact formats the vault (`crates/enclave-os-vault`) computes and checks for 
 
 - only rules a person can use count: rules naming `Owner`, a `Manager` or an `Auditor`. A rule for the app's own enclaves only (`Tee`, `AnyTee`), such as an app fetching its key, needs no approval;
 - the operations checked are `PromoteProfile`, `UpdatePolicy` and `DeleteKey`, and `ExportKey` when the key is exportable;
-- an approval is an `OidcStepUp` with `webauthn` in `required_amr`, which the vault always checks bound to the operation (§5). A step-up without a passkey is not;
+- an approval is an `OidcStepUp` with `webauthn` in `required_amr`, which the vault always checks bound to the operation (§5), or an `Approvals` condition (§13). A step-up without a passkey is not;
 - checked at first creation (`CreateKey` without a predecessor or carried policy, and `FrostDkgRound1`), and at update only against a downgrade: when the current policy passes and does not opt out, the new one must pass and may not add `"approval": "none"`. A key without approvals may still be updated, and an update may add them. Renewals are exempt: their policy is copied or carried, not written (§9).
 
 ### 4.1 Adding approvals to an existing key
@@ -65,8 +65,9 @@ privasys-vault-approval/v2
 ```
 
 - An owner approval is a bearer from the IdP whose `vault_op` claim is `b64u(H(text))`, built with the token's own `nonce` and `exp`.
-- `approver` is `oidc:0:<sub>`, the bearer's subject. The line after it is always `-`.
-- The request carries `"binding": { "members": [...] }` (and `replaced_pd` for §5.3). Every other value comes from the vault's state, the operation, or the token.
+- `approver` is `oidc:<provider index>:<sub>` for an approval relayed by an identity provider (index 0 on a key that names no providers, §15), a `holder_id` for a pinned wallet (§13), or `credential:<credential_id>` for a pinned security key (§15). The line after it is the holder record's head for a holder approval, otherwise `-`.
+- The request carries `"binding": { "members": [...] }` (and `replaced_pd` for §5.3, `approvals` for §13 and §15). Every other value comes from the vault's state, the operation, or the token.
+- The same text with a member count of `0` is an app approval (§16); no vault ever accepts it.
 
 | `op` | `handle` | `target` (computed by the vault) | `policy_version` |
 | --- | --- | --- | --- |
@@ -98,10 +99,11 @@ privasys-vault-approval/v2
 - **A policy update sends the stored form.** Every policy update (`update_policy_from`, including the §4.1 tightening) must send `new_policy` exactly in the vault's stored form, as `CanonicalisePolicy` returns it (key order and whitespace free). Otherwise it is refused before any approval is evaluated or spent, with `new_policy is not in the vault's stored form (first difference at <json-pointer>): send the policy exactly as CanonicalisePolicy returns it`. Then `PD(new as sent)` is the stored `PD`, and the next `update_policy_from` names it as `replaced_pd`. A re-created name's policy (§9.3.1) is likewise sent in stored form.
 - **The stored form, field by field:**
   - policy: `version`, `principals`, `operations`, `mutability` (absent means the default: `owner_can` `[Managers, Auditors, Tees, Operations, Lifecycle, PendingProfiles]`, `manager_can` `[]`, `immutable` `[Owner, Mutability]`; a partial object gets `[]` for each list it leaves out), `lifecycle` (`ttl_seconds`, default 2592000, 0 means the default, capped at 7776000; `auto_migrate_to_next_attestation_profile`, default false). `approval` is omitted when absent, never `null`.
-  - principals: `owner`, `managers`, `auditors`, `tees` (each `[]` when empty). `Oidc`: `issuer`, `sub`, `required_roles` (`[]`).
+  - principals: `owner`, `managers`, `auditors`, `tees` (each `[]` when empty). `Oidc`: `issuer`, `sub`, `required_roles` (`[]`), and `provider` only when set (§15). `Holder`: `holder_id` (§13). `Credential` (§15): `credential_id`, `public_key`, and `label`, `enrolled_by` only when set.
   - TEE profile (`Tee`): `name`, `measurements` (`{"Mrenclave": hex}` or `{"Tdx": {"mrtd", "rtmr1", "rtmr2"}}`), `attestation_servers` (each `url` and `pinned_spki_sha256_hex`, `null` when absent), `required_oids` (`[]`), `acceptable_tcb_statuses` (`null` when absent). Hex is lower-case.
   - operation rule: `ops`, `principals`, `requires` (`[]`).
-  - conditions: `OidcStepUp` writes `required_amr`, `operation_bound`, `fresh_for_seconds`, and `binding` only when non-zero.
+  - conditions: `OidcStepUp` writes `required_amr`, `operation_bound`, `fresh_for_seconds`, and `binding` only when non-zero. `Approvals` writes `from`, `min_distinct`, `distinct_from_proposer` (§13).
+  - TEE profile, also: `allowed_platform_ids` only when non-empty (§14).
 
 ### 5.2 Test vector, binding v2
 
@@ -136,6 +138,55 @@ An approval of a policy update may also bind the digest of the policy it replace
 - **`PD(current)`** is the digest of the key's current policy as `GetPolicy` returns it (the stored form, §5.1).
 - **The request** carries `"binding": { "members": [...], "replaced_pd": "<hex PD(current)>" }` on `UpdatePolicy`. The vault refuses unless `replaced_pd` equals its own `PD(current)`. Like `policy_version`, that stops an approval made against one "before" being spent on another.
 - **Required.** A request without `replaced_pd` is refused. The vault still lists capability `update-policy-from-v1` in `GetVaultIdentity` for older clients; nothing needs to read it.
+
+## 7. Holder records
+
+A holder record pins a person's phones (a "holder", usually the Privasys Wallet) so the vault checks their approvals itself (§13). It is a chain of signed statements every vault verifies by itself. Implemented in [`crates/enclave-os-holder`](../crates/enclave-os-holder).
+
+- `holder_id` = hex `H("privasys-holder-v1\n" || R0)`, with `R0` the 32-byte Ed25519 public key of the record's root at its start. Fixed for the holder's life.
+- `device_id` = hex `H("privasys-device-v1\n" || K)`, with `K` the SEC1 uncompressed P-256 approval key of a phone. Each phone also pins a separate receive key, never used to sign.
+
+```
+privasys-holder-statement/v1
+<holder_id>
+<seq>                   0 for the first, then +1 along its line
+<prev>                  hex H(previous statement text); first: -
+<kind>                  genesis | add_device | remove_device | move_root
+<root_epoch>
+<signer>                root | <device_id>
+<body>                  per kind
+<issued_at>
+```
+
+| `kind` | Body lines | Signed by |
+| --- | --- | --- |
+| `genesis` | `root_pub` (hex); phone count; each `device_id approval_key_hex receive_key_hex attestation`, **sorted ascending by `device_id`** | The root it names |
+| `add_device` | `device_id`; `approval_key_hex`; `receive_key_hex`; `attestation` (b64u or `-`) | An enrolled phone, or the root |
+| `remove_device` | `device_id` | An enrolled phone, or the root |
+| `move_root` | `new_root_pub`; `new_root_epoch` (= `root_epoch` + 1); `sealed` | The current root |
+
+Root signatures are Ed25519 over the text; phone signatures are DER ECDSA P-256 SHA-256 over the text, both b64u.
+
+**Rules each vault applies when it receives a statement:**
+- a genesis whose phones are not sorted ascending, or repeat one, is refused (a record stored before this rule still replays);
+- a phone-signed statement is refused unless the phone is enrolled in the vault's current record, so a removal that reached a vault is final there;
+- a phone may branch only from a statement the vault received in the last 24 hours; it may always build on the current head; root statements may branch from anywhere;
+- a phone removed on a line is never added back on it (a phone that returns enrols with a new key);
+- quotas: 16 statements per phone, 512 phone-signed additions per record, 16 phones in a genesis, 64 KiB per statement. Root statements and removals are never counted against the record's cap.
+
+### 7.1 Conflicts
+
+Two statements can share a `prev` when two parties act at once. Each vault resolves from the statements and the order in which it received them:
+
+1. A line containing a root statement after the fork beats one without. Between two root lines, the line whose first root statement this vault received first wins. `issued_at` never decides: its signer chooses it, and a root statement that reaches a vault days late (a recovery, a removal) is still taken.
+2. Otherwise, a `remove_device` of phone P voids every statement signed by P after the fork, and every statement signed by a phone a voided statement added. A removal counts only if it is not itself voided. The line that loses statements this way loses.
+3. Otherwise, the first line the vault received stands.
+
+An approval signed on a losing line is refused. Operations a phone performed before its removal reached a vault stand.
+
+**Calls.** `PutHolderStatements { holder_id, statements: [{text, signature}] }` needs a signed-in caller, and only for a holder that a key on this vault names. `GetHolderRecord { holder_id }` (no bearer) returns the stored statements and the head. A record names phones' public keys and nothing about the person. When a key moves, the client puts the record on the target vaults before the first approval there.
+
+**Vectors:** [`crates/enclave-os-vault/testdata/holder_vectors.json`](../crates/enclave-os-vault/testdata/holder_vectors.json), written and replayed by the vault's tests: identifiers, a record, approvals accepted and refused, statements refused, quotas, and a recovery delivered 30 days late that wins over a later-received, earlier-dated root line.
 
 ## 9. Renewals and moves
 
@@ -226,3 +277,94 @@ A deleted key leaves a tombstone, so the deletion and the key's history can stil
 - The vault checks the form (a 16-byte salt, 64 lower-case hex digits), stores it and never returns it from any call.
 - A renewal in place copies it with the policy. A renewal onto another constellation, or a rotation, sends a fresh one, with a new salt, as any creator does.
 - A vault cannot check `key_check` against a share. Split keys are meant for high-entropy secrets.
+
+## 13. The `Approvals` condition and holder proofs
+
+A rule may require consent from approvers the vault verifies itself, beside or instead of an `OidcStepUp`:
+
+```
+{"Approvals": {"from": [{"Manager": 0}], "min_distinct": 1, "distinct_from_proposer": false}}
+```
+
+- `from` names person slots (`Owner`, `Manager(i)`, `Auditor(i)`); `min_distinct` is at least 1 and at most the number of slots. A rule with two `Approvals` conditions needs both. Distinct approvers are distinct slots, not distinct people.
+- **A holder consents; it never calls.** `Principal::Holder { holder_id }` sits in `managers[i]` or `auditors[i]` (never as owner, never in `tees`) and never matches a caller. A request is still made by a caller the vault authenticates.
+- **Proofs travel inside `binding`:**
+
+```
+"binding": { "members": [...], "approvals": [{
+  "approver": {"Manager": 0},
+  "proof": {"Holder": { "device_id": "<hex>", "holder_head": "<hex>", "nonce": "<b64u, 16 bytes>",
+                        "exp": 0, "signature": "<b64u DER ECDSA P-256>",
+                        "statements": [{"text": "...", "signature": "..."}] }}
+}]}
+```
+
+- **Checks per holder proof:** apply any `statements` (§7); `holder_head` is on the vault's winning line and `device_id` is enrolled in its latest state; the slot is in `from` and holds that holder; the §5 text rebuilt with `approver = holder_id`, `holder_head`, `nonce` and `exp` verifies under the phone's pinned approval key; `now <= exp <= now + 600` (24 hours for `delete_after`); the text is spent until `exp`.
+- **A holder always guards rule changes.** When any rule requires `Approvals` from a slot, every rule that lets a person `UpdatePolicy` must name that slot too, so a sign-in alone cannot change the rules and drop the holder.
+- **Adding and removing holders.** The owner may append `Holder` managers and `Approvals` conditions naming them even when `Managers` or `Operations` is not in `owner_can` (audited `AddHolders`), and remove them with the holders' own approval of that change (`RemoveHolders`). Nothing else may change in the same update, and neither field may be `immutable`.
+- **Approval by default** (§4) counts an `Approvals` condition as an approval.
+
+## 14. Hardware pinning
+
+`AttestationProfile.allowed_platform_ids`: an optional list of platform identities, lower-case hex, as the attestation server reports them (the Platform Instance ID, else the PPID, else the SEV-SNP CHIP_ID).
+
+- Empty or absent: no hardware check. It is absent from the stored form when empty, so existing policies and digests are unchanged. At most 64 entries of 2 to 128 hex digits, no duplicates; anything else is refused when written.
+- When a request matches a profile that lists platforms, the vault sends the list to each attestation server of the profile and checks each answer itself: every server must report a platform identity on the list. No server, a mock quote or a missing identity is refused.
+- The list is part of the profile everywhere: policies, staged profiles, `PD`. Auto-migration never accepts a staged profile whose list differs from the active one. The promote binding's profile digest gains one `platform:<id>` line per entry.
+
+## 15. Providers on a key, and pinned security keys
+
+Available on the development platform (vault release `vault-v0.53.0`); not yet in production.
+
+**Providers.** A policy may name the identity providers it trusts, each as issuer plus audience:
+
+```json
+"providers": [{ "iss": "https://login.microsoftonline.com/<tenant>/v2.0", "aud": "<client id>",
+                "subject_claim": "oid", "roles_claim": "roles", "jwks_uri": null, "binds": false }]
+```
+
+- A token is accepted for a provider only if its `iss` equals `iss`, its `aud` contains `aud`, its signature verifies under the provider's key set, and it is in date. The subject is read from `subject_claim` (default `sub`), roles from `roles_claim` (default `roles`), verbatim.
+- `Principal::Oidc { provider: <index>, sub, required_roles }` names a provider by index. A policy without `providers` uses the vault's default provider, as every earlier key does; a policy with `providers` uses indices only. At most 8 providers per key. Adding a provider counts as a change of `Managers`; editing or removing one as a change of `Owner`.
+- `binds` says whether the provider puts the operation into its tokens (`vault_op`). A provider that does not bind identifies people and lets them call; it never approves. Its people approve with a pinned security key.
+- A key's provider never gains the platform's right to stage builds on keys it does not own.
+- Key sets are fetched only for providers a stored key or a grant names, at most 64 KiB and 20 keys per set; the cache holds at most 256 sets.
+
+**Consent proofs.** `Approvals.from` may name `Holder` slots (§13), `Credential` slots, and `Oidc` slots whose provider binds:
+
+- `Relayed { token }`: the provider's token for that slot's subject and roles, `amr` with `webauthn`, at most 300 s old, `vault_op` the hash of the §5 text with `approver = oidc:<index>:<subject>`.
+- `Credential { credential_id, nonce, exp, assertion: { authenticator_data, signature } }`: a security key's signature, checked by the vault itself.
+
+**Pinned security keys.** `Principal::Credential { credential_id, public_key (COSE, b64u), label, enrolled_by }`:
+
+- The key is registered to the relying party `privasys-vault:`, which is not a web domain, so no website can ever ask it to sign. The approver's own client hands the key `H(text)` as its client data hash, over CTAP or the platform's WebAuthn API, never through a browser page.
+- The vault checks `rpIdHash = H("privasys-vault:")`, user presence and user verification set, and the signature (ES256 or EdDSA) over `authenticator_data || H(text)`, with `approver = credential:<credential_id>`. The signature counter is not checked. The text is spent until `exp`.
+- Enrolment is a rules change made as for holders (`AddApprovers`); the request also carries the new key's signature over `privasys-vault-enrol/v1\n<handle>\n<PD(new policy)>` as proof of possession and, when `enrolled_by` names a provider, a fresh token from it for that subject.
+- **Vectors:** [`crates/enclave-os-vault/testdata/credential_vectors.json`](../crates/enclave-os-vault/testdata/credential_vectors.json).
+
+## 16. App approvals
+
+Approvals of an app's own operations use the §5 text with **no members**:
+
+```
+privasys-vault-approval/v2
+0
+<op>
+<handle>
+<target>
+<policy version>
+<approver>
+-
+<nonce>
+<exp>
+```
+
+| `op` | `handle` | `target` | `policy version` |
+| --- | --- | --- | --- |
+| `app_policy` | `app:<app id>:policy` | hex `H(document bytes)`, exactly as signed and stored | the document's `seq` |
+| `app_recovery` | `app:<app id>:recover:<recovery id>` (a UUID) | hex `H("privasys-drive-recovery/v2\n" recovery id "\n" tenant id "\n" grantee sub "\nread\n" ttl seconds "\n" reason)` | `0` |
+
+- A vault refuses a text that names no member, so an app approval can never act on a key; the app, or the service that checks a recovery, rebuilds its text with none, so a vault approval never matches there. The `app:` handles are disjoint from key handles.
+- The checker builds the handle itself (the app id it was loaded with, or its own recovery record), never from the request, and refuses empty values and line breaks.
+- The approval request carries what the approver is shown: the policy document as signed, or the recovery's fields, checked against the target.
+- App policies may be approved in a batch, each entry its own text and document; a recovery is always approved on its own, and app entries are never mixed with key operations.
+- **Vectors:** [`crates/enclave-os-vault/testdata/app_approval_vectors.json`](../crates/enclave-os-vault/testdata/app_approval_vectors.json).
