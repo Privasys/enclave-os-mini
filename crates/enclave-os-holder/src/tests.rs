@@ -85,7 +85,9 @@ fn text(
     body: &str,
     at: u64,
 ) -> String {
-    format!("{STATEMENT_DOMAIN}\n{hid}\n{seq}\n{prev}\n{kind}\n{epoch}\n{signer}\n{body}\n{at}")
+    // `at` is seconds after the test clock: root statements must be dated
+    // near the vault's time (ROOT_SKEW_SECS).
+    format!("{STATEMENT_DOMAIN}\n{hid}\n{seq}\n{prev}\n{kind}\n{epoch}\n{signer}\n{body}\n{}", NOW + at)
 }
 
 /// A holder with phones `a` and `b`, and its record holding the genesis.
@@ -559,7 +561,7 @@ fn the_recovery_phrase_undoes_a_thief_who_was_first() {
     let own = text(&hid, 1, &gh, "remove_device", 0, &a.id(), &b.id(), 11);
     assert!(rec.apply(&a.sign(&own), NOW).unwrap_err().contains("final here"));
     // Days later, from the genesis.
-    let back = text(&hid, 1, &gh, "remove_device", 0, "root", &b.id(), 12);
+    let back = text(&hid, 1, &gh, "remove_device", 0, "root", &b.id(), 30 * FORK_WINDOW_SECS + 12);
     assert!(rec.apply(&root.sign(&back), NOW + 30 * FORK_WINDOW_SECS).unwrap());
     let r = rec.resolve().unwrap().unwrap();
     assert_eq!(r.head(), statement_hash(&back));
@@ -613,7 +615,7 @@ fn sec_a_stolen_phone_cannot_fill_the_record() {
     let rm = text(&hid, seq, &prev, "remove_device", 0, &a.id(), &b.id(), 99_999);
     assert!(rec.apply(&a.sign(&rm), NOW).unwrap());
     assert!(!rec.resolve().unwrap().unwrap().state.devices.contains_key(&b.id()));
-    let mv = text(&hid, seq + 1, &statement_hash(&rm), "remove_device", 0, "root", &a.id(), 100_000);
+    let mv = text(&hid, seq + 1, &statement_hash(&rm), "remove_device", 0, "root", &a.id(), 500);
     assert!(rec.apply(&root.sign(&mv), NOW).unwrap());
 }
 
@@ -637,6 +639,43 @@ fn a_full_record_still_takes_removals_and_the_recovery_phrase() {
     assert_eq!(seq - 1, MAX_STATEMENTS as u64);
     let rm = text(&hid, seq, &prev, "remove_device", 0, &a.id(), &signer.id(), 99_999);
     assert!(rec.apply(&a.sign(&rm), NOW).unwrap());
-    let r = text(&hid, seq + 1, &statement_hash(&rm), "remove_device", 0, "root", &a.id(), 100_000);
+    let r = text(&hid, seq + 1, &statement_hash(&rm), "remove_device", 0, "root", &a.id(), 500);
     assert!(rec.apply(&root.sign(&r), NOW).unwrap());
+}
+
+// Wallet's review 2026-12-01: rule 1 orders root lines by issued_at, so a new
+// root statement must be dated near the vault's time; a whole record
+// delivered to an empty vault is history and keeps its dates.
+#[test]
+fn a_root_statement_cannot_be_backdated() {
+    let (root, a, _b, mut rec, gh) = holder();
+    let hid = rec.holder_id.clone();
+    let own = text(&hid, 1, &gh, "remove_device", 0, "root", &a.id(), 300);
+    assert!(rec.apply(&root.sign(&own), NOW + 300).unwrap());
+    // A root line dated before it, sent now: refused.
+    let backdated = text(&hid, 1, &gh, "add_device", 0, "root", &Phone::new().body(), 200);
+    let e = rec.apply(&root.sign(&backdated), NOW + 300 + ROOT_SKEW_SECS + 1).unwrap_err();
+    assert!(e.contains("dated within"), "{e}");
+    // Dated in the future: refused too.
+    let ahead = text(&hid, 2, &statement_hash(&own), "add_device", 0, "root", &Phone::new().body(), 300 + 2 * ROOT_SKEW_SECS);
+    assert!(rec.apply(&root.sign(&ahead), NOW + 300).is_err());
+    // The same old statements delivered as history to an empty record: kept.
+    let mut fresh = HolderRecord::new(&hid).unwrap();
+    for s in &rec.statements {
+        let s = SignedStatement { text: s.text.clone(), signature: s.signature.clone() };
+        assert!(fresh.apply_history(&s, NOW + 90 * FORK_WINDOW_SECS).unwrap());
+    }
+    assert_eq!(fresh.resolve().unwrap().unwrap().head(), statement_hash(&own));
+}
+
+// Wallet's rule 2026-12-01: a removed phone is never added back on its line.
+#[test]
+fn a_removed_phone_is_never_added_back() {
+    let (_root, a, b, mut rec, gh) = holder();
+    let hid = rec.holder_id.clone();
+    let rm = text(&hid, 1, &gh, "remove_device", 0, &a.id(), &b.id(), 10);
+    assert!(rec.apply(&a.sign(&rm), NOW).unwrap());
+    let back = text(&hid, 2, &statement_hash(&rm), "add_device", 0, &a.id(), &b.body(), 20);
+    let e = rec.apply(&a.sign(&back), NOW).unwrap_err();
+    assert!(e.contains("never added back"), "{e}");
 }

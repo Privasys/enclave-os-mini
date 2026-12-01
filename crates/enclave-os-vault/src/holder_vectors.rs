@@ -136,11 +136,17 @@ fn compute() -> Value {
     let around = text(&hid, 1, &gh, "remove_device", &b.id(), &a.id(), 130);
     let d = Phone::new();
     let old_branch = text(&hid, 1, &gh, "add_device", &a.id(), &d.body(), 140);
+    let backdated = text(&hid, 1, &gh, "remove_device", "root", &b.id(), 145);
+    let re_add = text(&hid, 3, &head, "add_device", &a.id(), &b.body(), 146);
     let refused = vec![
         json!({"name": "a removed phone branches around its removal", "step":
                step(&around, b.sign(&around), NOW, "refused", "final here")}),
         json!({"name": "an enrolled phone branches from a statement received more than a day ago", "step":
                step(&old_branch, a.sign(&old_branch), NOW + FORK_WINDOW_SECS + 1, "refused", "last day")}),
+        json!({"name": "a backdated root statement (dated far from the vault's time)", "step":
+               step(&backdated, root_sign(&backdated), NOW, "refused", "dated within")}),
+        json!({"name": "a removed phone added back", "step":
+               step(&re_add, a.sign(&re_add), NOW, "refused", "never added back")}),
     ];
 
     // Quota: phone C signs MAX_DEVICE_STATEMENTS statements; the next is refused.
@@ -170,7 +176,9 @@ fn compute() -> Value {
 
     // Recovery: the root branches from the genesis, days later, and wins; an
     // approval naming the old head is then on a losing line.
-    let back = text(&hid, 1, &gh, "remove_device", "root", &a.id(), 150);
+    // Dated when it is sent: a root statement must be within ROOT_SKEW_SECS
+    // of the vault's time.
+    let back = text(&hid, 1, &gh, "remove_device", "root", &a.id(), NOW + 30 * FORK_WINDOW_SECS);
     let recovery = json!({
         "step": step(&back, root_sign(&back), NOW + 30 * FORK_WINDOW_SECS, "accepted", ""),
         "head_after": statement_hash(&back),

@@ -52,6 +52,11 @@ pub const MAX_DEVICE_STATEMENTS: usize = 16;
 /// may branch from anywhere.
 pub const FORK_WINDOW_SECS: u64 = 24 * 3600;
 
+/// How far a new root statement's `issued_at` may be from the receiving
+/// vault's trusted time (Wallet's review, 2026-12-01): rule 1 orders root
+/// lines by that date, so it must not be chosen freely.
+pub const ROOT_SKEW_SECS: u64 = 600;
+
 /// Most phones a genesis may name.
 pub const MAX_GENESIS_DEVICES: usize = 16;
 
@@ -318,6 +323,9 @@ pub struct HolderState {
     /// Hash of the last statement applied.
     pub head: String,
     pub seq: u64,
+    /// Phones removed on this line: never added back on it (the wallet's rule,
+    /// 2026-12-01). A phone that returns enrols as a new phone, new key.
+    pub removed: BTreeSet<String>,
 }
 
 impl HolderState {
@@ -346,6 +354,7 @@ impl HolderState {
             sealed: Vec::new(),
             head: hash.to_string(),
             seq: 0,
+            removed: BTreeSet::new(),
         })
     }
 
@@ -365,12 +374,16 @@ impl HolderState {
                 if self.devices.contains_key(device_id) {
                     return Err("holder record: the phone is already enrolled".into());
                 }
+                if self.removed.contains(device_id) {
+                    return Err("holder record: a removed phone is never added back; enrol it as a new phone".into());
+                }
                 self.devices.insert(device_id.clone(), device.clone());
             }
             Kind::RemoveDevice { device_id } => {
                 if self.devices.remove(device_id).is_none() {
                     return Err("holder record: the phone is not enrolled".into());
                 }
+                self.removed.insert(device_id.clone());
             }
             Kind::MoveRoot {
                 new_root_pub,
@@ -490,8 +503,23 @@ impl HolderRecord {
     /// enrolled in this vault's current record (a removal that reached a vault
     /// is final there), when it branches from a statement received more than
     /// [`FORK_WINDOW_SECS`] ago, or when the phone or the record is over its
-    /// quota. Root statements are never refused for these reasons.
+    /// quota. Root statements are never refused for these reasons, but a root
+    /// statement must be dated within [`ROOT_SKEW_SECS`] of `now`: rule 1
+    /// orders root lines by their first root statement's `issued_at`, so a
+    /// backdated one would beat the owner's earlier root line.
     pub fn apply(&mut self, s: &SignedStatement, now: u64) -> Result<bool> {
+        self.apply_at(s, now, false)
+    }
+
+    /// [`HolderRecord::apply`] for a whole record delivered to a vault that
+    /// holds none of it yet (a key moving to new vaults): its root statements
+    /// are history, so their dates are not checked against `now`. The vault
+    /// uses this only while the record it holds is empty.
+    pub fn apply_history(&mut self, s: &SignedStatement, now: u64) -> Result<bool> {
+        self.apply_at(s, now, true)
+    }
+
+    fn apply_at(&mut self, s: &SignedStatement, now: u64, history: bool) -> Result<bool> {
         let st = Statement::parse(&s.text)?;
         if st.holder_id != self.holder_id {
             return Err("holder record: the statement names another holder".into());
@@ -517,8 +545,14 @@ impl HolderRecord {
                     .ok_or("holder record: unknown prev: send the statements before it")?;
                 state.verify_signer(&st, &s.text, &s.signature)?;
                 state.extend(&st, &hash)?;
-                if let Signer::Device(signer) = &st.signer {
-                    self.check_phone_statement(&nodes, signer, prev, &st.kind, now)?;
+                match &st.signer {
+                    Signer::Device(signer) => self.check_phone_statement(&nodes, signer, prev, &st.kind, now)?,
+                    Signer::Root if !history && st.issued_at.abs_diff(now) > ROOT_SKEW_SECS => {
+                        return Err(format!(
+                            "holder record: a root statement must be dated within {ROOT_SKEW_SECS} s of this vault's time"
+                        ));
+                    }
+                    Signer::Root => {}
                 }
             }
         }
