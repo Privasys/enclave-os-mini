@@ -1254,10 +1254,12 @@ mod tombstone_tests {
         let root_pub: [u8; 32] = root.public_key().as_ref().try_into().unwrap();
         let id = enclave_os_holder::holder_id(&root_pub);
         let phones = vec![phone(), phone()];
-        let lines: Vec<String> = phones
+        // A genesis lists its phones sorted ascending by device id (wire formats §0).
+        let mut lines: Vec<String> = phones
             .iter()
             .map(|p| format!("{} {} {} -", phone_id(p), sec1_hex(p), sec1_hex(&phone())))
             .collect();
+        lines.sort();
         let text = format!(
             "privasys-holder-statement/v1\n{id}\n0\n-\ngenesis\n0\nroot\n{}\n{}\n{}\n{NOW}",
             enclave_os_holder::hex(&root_pub),

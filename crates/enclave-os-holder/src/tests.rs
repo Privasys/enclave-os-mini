@@ -100,13 +100,36 @@ fn holder() -> (Root, Phone, Phone, HolderRecord, String) {
         "genesis",
         0,
         "root",
-        &format!("{}\n2\n{}\n{}", hex(&root.public()), a.line(), b.line()),
+        &genesis_body(&hex(&root.public()), &[a.line(), b.line()]),
         100,
     );
     let mut rec = HolderRecord::new(&hid).unwrap();
     assert!(rec.apply(&root.sign(&g), NOW).unwrap());
     let gh = statement_hash(&g);
     (root, a, b, rec, gh)
+}
+
+/// A genesis body: the root, then its phones sorted ascending (wire formats §0).
+fn genesis_body(root_hex: &str, phones: &[String]) -> String {
+    let mut lines = phones.to_vec();
+    lines.sort();
+    format!("{}\n{}\n{}", root_hex, lines.len(), lines.join("\n"))
+}
+
+// Wallet's review 2026-12-01: a genesis's phones are a set, written sorted.
+#[test]
+fn a_genesis_with_unsorted_phones_is_refused() {
+    let (root, a, b) = (Root::new(), Phone::new(), Phone::new());
+    let hid = holder_id(&root.public());
+    let mut lines = [a.line(), b.line()];
+    lines.sort();
+    lines.reverse();
+    let body = format!("{}\n2\n{}\n{}", hex(&root.public()), lines[0], lines[1]);
+    let mut rec = HolderRecord::new(&hid).unwrap();
+    let e = rec
+        .apply(&root.sign(&text(&hid, 0, "-", "genesis", 0, "root", &body, 1)), NOW)
+        .unwrap_err();
+    assert!(e.contains("sorted ascending"), "{e}");
 }
 
 #[test]

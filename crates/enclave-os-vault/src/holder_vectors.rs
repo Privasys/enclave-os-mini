@@ -100,7 +100,10 @@ fn compute() -> Value {
     let (a, b, c) = (Phone::new(), Phone::new(), Phone::new());
 
     // The record: genesis (phones A, B), A adds C, A removes B.
-    let g = text(&hid, 0, "-", "genesis", "root", &format!("{}\n2\n{}\n{}", hex(&root_pub), a.line(), b.line()), 100);
+    // A genesis lists its phones sorted ascending (wire formats §0).
+    let mut phones = [a.line(), b.line()];
+    phones.sort();
+    let g = text(&hid, 0, "-", "genesis", "root", &format!("{}\n2\n{}\n{}", hex(&root_pub), phones[0], phones[1]), 100);
     let gh = statement_hash(&g);
     let s1 = text(&hid, 1, &gh, "add_device", &a.id(), &c.body(), 110);
     let s2 = text(&hid, 2, &statement_hash(&s1), "remove_device", &a.id(), &b.id(), 120);
