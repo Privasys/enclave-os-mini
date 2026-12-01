@@ -374,13 +374,15 @@ fn add_types(linker: &mut Linker<AppContext>) -> Result<(), wasmtime::Error> {
          params: &[Val],
          results: &mut [Val]| {
             let rep = resource_rep::<DescriptorRes>(&params[0], store.as_context_mut())?;
-            let length = val_u64(&params[1]) as usize;
-            let offset = val_u64(&params[2]) as usize;
+            // u64 from the guest: never trusted to fit or to add without
+            // overflowing (a panic here aborts the whole enclave).
+            let length = usize::try_from(val_u64(&params[1])).unwrap_or(usize::MAX);
+            let offset = usize::try_from(val_u64(&params[2])).unwrap_or(usize::MAX);
 
             match store.data().fs_descriptors.get(&rep) {
                 Some(FsDescriptor::File { buf, .. }) => {
                     let start = offset.min(buf.len());
-                    let end = (start + length).min(buf.len());
+                    let end = start.saturating_add(length).min(buf.len());
                     let data = buf[start..end].to_vec();
                     let at_end = end >= buf.len();
 
@@ -409,12 +411,25 @@ fn add_types(linker: &mut Linker<AppContext>) -> Result<(), wasmtime::Error> {
          results: &mut [Val]| {
             let rep = resource_rep::<DescriptorRes>(&params[0], store.as_context_mut())?;
             let data = val_list_u8(&params[1]);
-            let offset = val_u64(&params[2]) as usize;
+            let offset = val_u64(&params[2]);
 
             match store.data_mut().fs_descriptors.get_mut(&rep) {
                 Some(FsDescriptor::File { buf, dirty, .. }) => {
+                    // The file may not grow past MAX_FILE_BYTES: an offset from
+                    // the guest must neither overflow nor make the enclave
+                    // allocate without bound (either aborts every app on it).
+                    let end = match offset
+                        .checked_add(data.len() as u64)
+                        .filter(|e| *e <= crate::limits::MAX_FILE_BYTES as u64)
+                    {
+                        Some(e) => e as usize,
+                        None => {
+                            results[0] = fs_error("file-too-large");
+                            return Ok(());
+                        }
+                    };
+                    let offset = offset as usize;
                     *dirty = true;
-                    let end = offset + data.len();
                     if end > buf.len() {
                         buf.resize(end, 0);
                     }

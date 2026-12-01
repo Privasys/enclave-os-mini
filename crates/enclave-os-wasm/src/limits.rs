@@ -217,3 +217,8 @@ mod tests {
         assert_eq!(roles_from_claims(&obj, "perm"), vec!["editor", "viewer"]);
     }
 }
+
+/// Largest file a guest may write through wasi:filesystem (security sweep
+/// 2026-12-01): a write past it is refused with `file-too-large`, so a guest
+/// offset can neither overflow nor make the enclave allocate without bound.
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
