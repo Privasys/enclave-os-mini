@@ -1,5 +1,5 @@
 {
-  "about": "App approval vectors (wire formats §16, §16.4). The approval text with no vault members. target = hex SHA-256 of the document bytes exactly as signed and stored. vault_op = b64u(SHA-256(text)). app_recovery waits for its target to be settled with Drive (§16.4 condition 4).",
+  "about": "App approval vectors (wire formats §16, §16.4). The approval text with no vault members; vault_op = b64u(SHA-256(text)). app_policy: target = hex SHA-256 of the document bytes exactly as signed and stored, policy version = the document's seq. app_recovery (Drive): target = hex SHA-256 of \"privasys-drive-recovery/v2\\n<recovery id>\\n<tenant id>\\n<grantee sub>\\nread\\n<ttl seconds>\\n<reason>\", policy version 0, recovery ids are UUIDs.",
   "app_policy": {
     "app_id": "0123456789abcdef0123456789abcdef",
     "approver": "oidc:0:test-subject-1",
@@ -10,6 +10,27 @@
     "target": "96c90fc798f961c189a36d6b8ab5970ac01fb4c9fecc50b1d13fa64eafbe5680",
     "text": "privasys-vault-approval/v2\n0\napp_policy\napp:0123456789abcdef0123456789abcdef:policy\n96c90fc798f961c189a36d6b8ab5970ac01fb4c9fecc50b1d13fa64eafbe5680\n31\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
     "vault_op": "3zk7gOVieiEa73OzDesjXczrfjZNsUVVbnnajzWg-Ng"
+  },
+  "app_recovery": {
+    "app_id": "0123456789abcdef0123456789abcdef",
+    "approver": "oidc:0:test-subject-1",
+    "exp": 1764000600,
+    "grantee_sub": "test-subject-2",
+    "nonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+    "reason": "Owner lost every phone",
+    "recovery_id": "3f2a6c1e-8b4d-4e2a-9c1f-0a1b2c3d4e5f",
+    "refused": [
+      {
+        "name": "the same recovery with a longer grant (ttl_seconds 86400)",
+        "text": "privasys-vault-approval/v2\n0\napp_recovery\napp:0123456789abcdef0123456789abcdef:recover:3f2a6c1e-8b4d-4e2a-9c1f-0a1b2c3d4e5f\n1e6f8eea99e8db8b39b2b7a1c31213eaf7241ee40ad5ea6ed7fd949700feacbc\n0\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+        "vault_op": "pYBIchjI3BqCu1C7QMy1WhdDK6ohr-C3nYQhR6weYAw"
+      }
+    ],
+    "target": "f7e1e9a8fb365a16662541789ccbfaf442831c2bb1c93e925b19b567c685018c",
+    "tenant_id": "6b1d0f3e-2c4a-4f5b-8e7d-9a0b1c2d3e4f",
+    "text": "privasys-vault-approval/v2\n0\napp_recovery\napp:0123456789abcdef0123456789abcdef:recover:3f2a6c1e-8b4d-4e2a-9c1f-0a1b2c3d4e5f\nf7e1e9a8fb365a16662541789ccbfaf442831c2bb1c93e925b19b567c685018c\n0\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+    "ttl_seconds": 3600,
+    "vault_op": "UVyCbMtoSyI-nbwKiPFfLN7qgvx8DRKUtx-mfQaIXIU"
   },
   "refused": [
     {
