@@ -1,0 +1,41 @@
+{
+  "about": "App approval vectors (wire formats §16, §16.4). The approval text with no vault members. target = hex SHA-256 of the document bytes exactly as signed and stored. vault_op = b64u(SHA-256(text)). app_recovery waits for its target to be settled with Drive (§16.4 condition 4).",
+  "app_policy": {
+    "app_id": "0123456789abcdef0123456789abcdef",
+    "approver": "oidc:0:test-subject-1",
+    "document": "{\"v\":1,\"app_id\":\"0123456789abcdef0123456789abcdef\",\"seq\":31,\"owners\":[\"test-subject-1\"]}",
+    "exp": 1764000600,
+    "nonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+    "seq": 31,
+    "target": "96c90fc798f961c189a36d6b8ab5970ac01fb4c9fecc50b1d13fa64eafbe5680",
+    "text": "privasys-vault-approval/v2\n0\napp_policy\napp:0123456789abcdef0123456789abcdef:policy\n96c90fc798f961c189a36d6b8ab5970ac01fb4c9fecc50b1d13fa64eafbe5680\n31\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+    "vault_op": "3zk7gOVieiEa73OzDesjXczrfjZNsUVVbnnajzWg-Ng"
+  },
+  "refused": [
+    {
+      "error_contains": "binding names no members",
+      "members": [],
+      "name": "the app approval presented to a vault",
+      "where": "vault"
+    },
+    {
+      "name": "a vault approval presented to the runtime",
+      "text": "privasys-vault-approval/v2\n1\n1111111111111111111111111111111111111111111111111111111111111111\napp_policy\napp:0123456789abcdef0123456789abcdef:policy\n96c90fc798f961c189a36d6b8ab5970ac01fb4c9fecc50b1d13fa64eafbe5680\n31\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+      "vault_op": "XijFuKAdrve6T9ieZwZBszSRCpcHtvGUuEpuhr-WVHA",
+      "where": "runtime"
+    },
+    {
+      "name": "an approval for another app",
+      "text": "privasys-vault-approval/v2\n0\napp_policy\napp:fedcba9876543210fedcba9876543210:policy\n7d0f73a4a35385d977e96f6565ffacd36955cd4a3eb241492b6616726e65142d\n31\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+      "vault_op": "d1IQK4lRNN1SNxxkrp5lDlKo5eOKYzVkiXmjjSoXeNc",
+      "where": "runtime"
+    },
+    {
+      "document": "{\"v\":1,\"app_id\":\"0123456789abcdef0123456789abcdef\",\"seq\":32,\"owners\":[\"test-subject-1\"]}",
+      "name": "an approval for another document",
+      "text": "privasys-vault-approval/v2\n0\napp_policy\napp:0123456789abcdef0123456789abcdef:policy\n8488ca205b41aa2d42b36eac6bac189303311658ef9b8b31822eaaa53e7cdd23\n32\noidc:0:test-subject-1\n-\nBQUFBQUFBQUFBQUFBQUFBQ\n1764000600",
+      "vault_op": "jraD67Y3UE02zHKup8f6xCSZNRAaJvziL8AVMwAfwqs",
+      "where": "runtime"
+    }
+  ]
+}

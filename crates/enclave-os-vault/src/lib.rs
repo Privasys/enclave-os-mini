@@ -23,6 +23,8 @@ pub mod holder;
 mod holder_vectors;
 #[cfg(test)]
 mod credential_vectors;
+#[cfg(test)]
+mod app_approval_vectors;
 pub mod policy;
 pub mod providers;
 pub mod quote;
