@@ -31,6 +31,53 @@ const FAILURE_TTL_SECS: u64 = 30;
 /// Most issuers (discovery) and URIs (failures) remembered.
 const MAX_REMEMBERED: usize = 256;
 
+/// Most key sets cached (wire formats §3.4). A key's owner chooses its
+/// providers, so the vault never keeps an unbounded number: past the cap, the
+/// key set fetched longest ago is dropped, and fetched again when next needed.
+const MAX_KEY_SETS: usize = 256;
+
+/// Largest discovery document or key set accepted (wire formats §3.4).
+const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
+
+/// Most keys a key set may hold (wire formats §3.4).
+const MAX_KEYS_PER_SET: usize = 20;
+
+/// Refuse a provider document larger than [`MAX_DOCUMENT_BYTES`].
+fn check_size(what: &str, url: &str, len: usize) -> Result<(), String> {
+    if len > MAX_DOCUMENT_BYTES {
+        return Err(format!("{what} from {url} is larger than {MAX_DOCUMENT_BYTES} bytes"));
+    }
+    Ok(())
+}
+
+/// Refuse a key set with more than [`MAX_KEYS_PER_SET`] keys.
+fn check_key_count(body: &[u8]) -> Result<(), String> {
+    let doc: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| format!("JWKS JSON parse failed: {e}"))?;
+    let n = doc.get("keys").and_then(|k| k.as_array()).map(|k| k.len()).unwrap_or(0);
+    if n > MAX_KEYS_PER_SET {
+        return Err(format!("JWKS has {n} keys, more than {MAX_KEYS_PER_SET}"));
+    }
+    Ok(())
+}
+
+/// Make room for one more key set: while the store is full, drop the one
+/// fetched longest ago.
+fn evict_for(store: &mut BTreeMap<String, CacheEntry>, incoming: &str) {
+    while store.len() >= MAX_KEY_SETS && !store.contains_key(incoming) {
+        let oldest = store
+            .iter()
+            .min_by_key(|(_, e)| e.fetched_at)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(k) => {
+                store.remove(&k);
+            }
+            None => break,
+        }
+    }
+}
+
 /// Issuer → JWKS URI found by OIDC discovery.
 static DISCOVERED: Mutex<TtlMap<String>> = Mutex::new(TtlMap::new(MAX_REMEMBERED));
 
@@ -97,6 +144,7 @@ fn discover_jwks_uri(issuer: &str) -> Result<String, String> {
         ));
     }
 
+    check_size("OIDC discovery", &url, resp.body.len())?;
     let doc: serde_json::Value = serde_json::from_slice(&resp.body)
         .map_err(|e| format!("OIDC discovery JSON: {e}"))?;
 
@@ -124,6 +172,8 @@ fn fetch_jwks(jwks_uri: &str) -> Result<JwksCache, String> {
         ));
     }
 
+    check_size("JWKS", jwks_uri, resp.body.len())?;
+    check_key_count(&resp.body)?;
     JwksCache::from_json(&resp.body)
 }
 
@@ -164,6 +214,7 @@ fn get_or_fetch_cache(jwks_uri: &str) -> Result<(), String> {
         let cache = unless_recently_failed(&format!("jwks:{jwks_uri}"), now, || fetch_jwks(jwks_uri))?;
         let mut store = JWKS_STORE.lock().unwrap_or_else(|e| e.into_inner());
         let store = store.as_mut().unwrap();
+        evict_for(store, jwks_uri);
         store.insert(
             jwks_uri.to_string(),
             CacheEntry {
@@ -228,4 +279,42 @@ pub fn idp_ec_p256_keys(issuer: &str, jwks_uri: &str) -> Result<Vec<Vec<u8>>, St
         return Err("JWKS contains no EC P-256 keys".into());
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(fetched_at: u64) -> CacheEntry {
+        CacheEntry {
+            // A parseable set; the point is never used.
+            cache: JwksCache::from_json(br#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}"#).unwrap(),
+            fetched_at,
+        }
+    }
+
+    #[test]
+    fn the_cache_never_holds_more_than_its_cap() {
+        let mut store = BTreeMap::new();
+        for i in 0..MAX_KEY_SETS as u64 {
+            store.insert(format!("https://idp-{i}/jwks"), entry(1000 + i));
+        }
+        evict_for(&mut store, "https://new/jwks");
+        store.insert("https://new/jwks".into(), entry(5000));
+        assert_eq!(store.len(), MAX_KEY_SETS);
+        // The key set fetched longest ago went.
+        assert!(!store.contains_key("https://idp-0/jwks"));
+        // Refreshing one already held drops nothing.
+        evict_for(&mut store, "https://new/jwks");
+        assert_eq!(store.len(), MAX_KEY_SETS);
+    }
+
+    #[test]
+    fn large_documents_and_large_key_sets_are_refused() {
+        assert!(check_size("JWKS", "u", MAX_DOCUMENT_BYTES).is_ok());
+        assert!(check_size("JWKS", "u", MAX_DOCUMENT_BYTES + 1).is_err());
+        let set = |n: usize| format!(r#"{{"keys":[{}]}}"#, vec![r#"{"kty":"EC"}"#; n].join(","));
+        assert!(check_key_count(set(MAX_KEYS_PER_SET).as_bytes()).is_ok());
+        assert!(check_key_count(set(MAX_KEYS_PER_SET + 1).as_bytes()).is_err());
+    }
 }
