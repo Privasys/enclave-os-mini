@@ -14,8 +14,7 @@ use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use serde_json::json;
 
 const ENTRA: &str = "https://login.microsoftonline.com/tenant-1/v2.0";
-const RP: &str = "approve.privasys.id";
-const ORIGIN: &str = "https://approve.privasys.id";
+const RP: &str = crate::approvals::APPROVAL_RP_ID;
 
 pub(crate) struct TestCredential {
     pub key: EcdsaKeyPair,
@@ -41,37 +40,27 @@ pub(crate) fn cose(c: &TestCredential) -> String {
 }
 
 pub(crate) fn credential_principal(c: &TestCredential) -> serde_json::Value {
-    json!({"Credential": {"credential_id": c.id, "public_key": cose(c), "rp_id": RP, "origins": [ORIGIN]}})
+    json!({"Credential": {"credential_id": c.id, "public_key": cose(c)}})
 }
 
-/// An assertion over `text`, with knobs to break each part.
+/// A security key's signature over `text`, with knobs to break each part.
 pub(crate) struct Knobs {
-    pub kind: &'static str,
-    pub origin: &'static str,
     pub rp: &'static str,
     pub flags: u8,
-    pub cross_origin: bool,
 }
 
-pub(crate) const GOOD: Knobs = Knobs { kind: "webauthn.get", origin: ORIGIN, rp: RP, flags: 0x05, cross_origin: false };
+pub(crate) const GOOD: Knobs = Knobs { rp: RP, flags: 0x05 };
 
 pub(crate) fn assert_over(c: &TestCredential, text: &str, k: &Knobs) -> WebAuthnAssertion {
-    let challenge = URL_SAFE_NO_PAD.encode(crate::sha256(text.as_bytes()));
-    let mut cd = json!({"type": k.kind, "challenge": challenge, "origin": k.origin});
-    if k.cross_origin {
-        cd["crossOrigin"] = json!(true);
-    }
-    let cd = serde_json::to_vec(&cd).unwrap();
     let mut ad = crate::sha256(k.rp.as_bytes()).to_vec();
     ad.push(k.flags);
     ad.extend_from_slice(&[0, 0, 0, 0]);
     let mut signed = ad.clone();
-    signed.extend_from_slice(&crate::sha256(&cd));
+    signed.extend_from_slice(&crate::sha256(text.as_bytes()));
     let rng = ring::rand::SystemRandom::new();
     let sig = c.key.sign(&rng, &signed).unwrap();
     WebAuthnAssertion {
         authenticator_data: URL_SAFE_NO_PAD.encode(ad),
-        client_data_json: URL_SAFE_NO_PAD.encode(cd),
         signature: URL_SAFE_NO_PAD.encode(sig.as_ref()),
     }
 }
@@ -176,13 +165,12 @@ fn a_credential_approval_is_checked_part_by_part() {
     put_policy(key, entra_policy(&c));
     let owner = bearer_ctx(&entra_token("person-1"));
     let refused = |b: BindingV2Request| err(handle_delete(key, Some(b), None, &owner));
-    let cases: [(Knobs, &str); 6] = [
-        (Knobs { kind: "webauthn.create", ..GOOD }, "webauthn.get"),
-        (Knobs { origin: "https://privasys.id", ..GOOD }, "origin"),
+    let cases: [(Knobs, &str); 4] = [
+        // A key signing for a website (the sign-in domain), or for no vault.
         (Knobs { rp: "privasys.id", ..GOOD }, "relying party"),
+        (Knobs { rp: "approve.privasys.id", ..GOOD }, "relying party"),
         (Knobs { flags: 0x01, ..GOOD }, "UV"),
         (Knobs { flags: 0x04, ..GOOD }, "UP"),
-        (Knobs { cross_origin: true, ..GOOD }, "cross-origin"),
     ];
     for (i, (k, why)) in cases.iter().enumerate() {
         let e = refused(credential_delete(key, &c, 10 + i as u8, k));
@@ -195,7 +183,7 @@ fn a_credential_approval_is_checked_part_by_part() {
     // Signed for another key handle.
     let mut moved = credential_delete(key, &c, 21, &GOOD);
     moved.approvals = credential_delete("users/entra/elsewhere", &c, 21, &GOOD).approvals;
-    assert!(refused(moved).contains("challenge"));
+    assert!(refused(moved).contains("does not verify"));
     // Nothing was spent by the refusals, and a good approval is spent once.
     let good = credential_delete(key, &c, 22, &GOOD);
     assert!(raw_record(key).is_some());
@@ -318,7 +306,13 @@ fn policies_with_providers_are_checked_when_written() {
         },
         "pinned twice",
     );
-    refused(&|v| v["principals"]["managers"][0]["Credential"]["origins"] = json!(["http://x"]), "https");
+    // A credential is never pinned to a web page: a policy naming origins or
+    // a relying party for it does not parse.
+    for field in ["origins", "rp_id"] {
+        let mut v = serde_json::to_value(&ok).unwrap();
+        v["principals"]["managers"][0]["Credential"][field] = json!("https://approve.privasys.id");
+        assert!(serde_json::from_value::<KeyPolicy>(v).is_err(), "{field}");
+    }
     refused(&|v| v["principals"]["managers"][0]["Credential"]["public_key"] = json!("AAAA"), "COSE");
     // A rule-change rule without the pinned credential's approval.
     refused(
@@ -380,7 +374,7 @@ fn a_new_credential_proves_it_is_held_and_can_be_vouched_for() {
     assert!(check(&new, &[]).unwrap_err().contains("enrolment"));
     // Signed by the old credential, or over another text: refused.
     assert!(check(&new, &[enrol(assert_over(&c, &text, &GOOD), None)]).unwrap_err().contains("does not verify"));
-    assert!(check(&new, &[enrol(assert_over(&c2, "other", &GOOD), None)]).unwrap_err().contains("challenge"));
+    assert!(check(&new, &[enrol(assert_over(&c2, "other", &GOOD), None)]).unwrap_err().contains("does not verify"));
     check(&new, &[enrol(assert_over(&c2, &text, &GOOD), None)]).unwrap();
     // Vouched for by the key's provider.
     let (vouched, vpd) = add_credential(&old, &c2, None, true);

@@ -260,11 +260,18 @@ fn spend(text: &str, exp: u64, now: u64) -> Result<(), String> {
 //  WebAuthn assertions by a pinned credential (§15.4 checks 2 to 4)
 // ---------------------------------------------------------------------------
 
-/// Verify `a`, an assertion by `cred` whose challenge must be `b64u(H(text))`.
+/// The relying party every pinned credential is registered to. It is not a
+/// web domain, so a browser can never ask the key to sign under it: only a
+/// local client talking to the key directly (CTAP, or the platform's native
+/// API) can, as OpenSSH does with `ssh:`.
+pub const APPROVAL_RP_ID: &str = "privasys-vault:";
+
+/// Verify `a`, a signature by `cred` over `text` (wire formats §15.4): the key
+/// signed `authenticator_data || H(text)`, under [`APPROVAL_RP_ID`], with user
+/// presence and user verification (its PIN or biometric). No browser client
+/// data is involved: what the person saw is what their own client printed
+/// from the text it rebuilt.
 pub fn verify_assertion(cred: &CredentialPrincipal, a: &WebAuthnAssertion, text: &str) -> Result<(), String> {
-    let client_data = URL_SAFE_NO_PAD
-        .decode(a.client_data_json.trim_end_matches('='))
-        .map_err(|_| "client_data_json is not base64url")?;
     let auth_data = URL_SAFE_NO_PAD
         .decode(a.authenticator_data.trim_end_matches('='))
         .map_err(|_| "authenticator_data is not base64url")?;
@@ -272,27 +279,11 @@ pub fn verify_assertion(cred: &CredentialPrincipal, a: &WebAuthnAssertion, text:
         .decode(a.signature.trim_end_matches('='))
         .map_err(|_| "signature is not base64url")?;
 
-    let cd: serde_json::Value = serde_json::from_slice(&client_data).map_err(|_| "client_data_json is not JSON")?;
-    if cd.get("type").and_then(|v| v.as_str()) != Some("webauthn.get") {
-        return Err("client data type is not webauthn.get".into());
-    }
-    let want = URL_SAFE_NO_PAD.encode(crate::sha256(text.as_bytes()));
-    if cd.get("challenge").and_then(|v| v.as_str()) != Some(want.as_str()) {
-        return Err("the challenge is not this operation's".into());
-    }
-    let origin = cd.get("origin").and_then(|v| v.as_str()).unwrap_or("");
-    if !cred.origins.iter().any(|o| o == origin) {
-        return Err(format!("origin {origin:?} is not an approval page this credential is pinned to"));
-    }
-    if cd.get("crossOrigin").and_then(|v| v.as_bool()) == Some(true) {
-        return Err("a cross-origin assertion is refused".into());
-    }
-
     if auth_data.len() < 37 {
         return Err("authenticator data is too short".into());
     }
-    if auth_data[..32] != crate::sha256(cred.rp_id.as_bytes())[..] {
-        return Err("the assertion is for another relying party".into());
+    if auth_data[..32] != crate::sha256(APPROVAL_RP_ID.as_bytes())[..] {
+        return Err("the signature is for another relying party".into());
     }
     let flags = auth_data[32];
     if flags & 0x01 == 0 {
@@ -303,7 +294,7 @@ pub fn verify_assertion(cred: &CredentialPrincipal, a: &WebAuthnAssertion, text:
     }
 
     let mut signed = auth_data.clone();
-    signed.extend_from_slice(&crate::sha256(&client_data));
+    signed.extend_from_slice(&crate::sha256(text.as_bytes()));
     let key = cose_key(&cred.public_key)?;
     key.verify(&signed, &sig)
 }

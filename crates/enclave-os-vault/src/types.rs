@@ -740,12 +740,11 @@ pub enum Principal {
 pub struct CredentialPrincipal {
     /// The WebAuthn credential id, base64url.
     pub credential_id: String,
-    /// The credential's COSE public key, base64url (ES256 or EdDSA).
+    /// The credential's COSE public key, base64url (ES256 or EdDSA). The
+    /// credential is registered to the relying party
+    /// [`crate::approvals::APPROVAL_RP_ID`], which is not a web domain, so no
+    /// website can ever ask it to sign.
     pub public_key: String,
-    /// The relying party the credential is registered to (`approve.privasys.id`).
-    pub rp_id: String,
-    /// The approval page origins an assertion may come from.
-    pub origins: Vec<String>,
     /// What the owner calls it; shown, never checked.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
@@ -1004,11 +1003,14 @@ pub struct Enrolment {
     pub vouch_token: Option<String>,
 }
 
-/// A WebAuthn assertion, each part base64url as the browser returns it.
+/// A security key's signature over a vault text, made directly over CTAP (or
+/// the platform's native API), never through a browser (wire formats §15.4):
+/// the client hands the key `H(text)` as its client data hash, so the key signs
+/// `authenticator_data || H(text)`. Each part base64url.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct WebAuthnAssertion {
     pub authenticator_data: String,
-    pub client_data_json: String,
     /// DER ECDSA (ES256) or raw Ed25519 (EdDSA).
     pub signature: String,
 }

@@ -15,8 +15,7 @@ use serde_json::{json, Value};
 use crate::approvals::{cose_key, enrol_text, verify_assertion};
 use crate::types::{CredentialPrincipal, WebAuthnAssertion};
 
-const RP: &str = "approve.privasys.id";
-const ORIGIN: &str = "https://approve.privasys.id";
+const RP: &str = crate::approvals::APPROVAL_RP_ID;
 
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32].into()).unwrap()
@@ -36,27 +35,35 @@ fn principal() -> CredentialPrincipal {
     CredentialPrincipal {
         credential_id: URL_SAFE_NO_PAD.encode(b"test-credential-1"),
         public_key: cose_b64(&key()),
-        rp_id: RP.into(),
-        origins: vec![ORIGIN.into()],
         label: "Test security key".into(),
         enrolled_by: None,
     }
 }
 
-fn assertion(text: &str, origin: &str, flags: u8) -> WebAuthnAssertion {
-    let challenge = URL_SAFE_NO_PAD.encode(crate::sha256(text.as_bytes()));
-    let cd = format!(r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"{origin}","crossOrigin":false}}"#);
-    let mut ad = crate::sha256(RP.as_bytes()).to_vec();
+/// The key signs `authenticator_data || H(signed)` under `rp`.
+fn assertion_by(rp: &str, signed_bytes: &[u8], flags: u8) -> WebAuthnAssertion {
+    let mut ad = crate::sha256(rp.as_bytes()).to_vec();
     ad.push(flags);
     ad.extend_from_slice(&[0, 0, 0, 1]);
     let mut signed = ad.clone();
-    signed.extend_from_slice(&crate::sha256(cd.as_bytes()));
+    signed.extend_from_slice(&crate::sha256(signed_bytes));
     let sig: DerSignature = key().sign(&signed);
     WebAuthnAssertion {
         authenticator_data: URL_SAFE_NO_PAD.encode(ad),
-        client_data_json: URL_SAFE_NO_PAD.encode(cd.as_bytes()),
         signature: URL_SAFE_NO_PAD.encode(sig.as_bytes()),
     }
+}
+
+fn assertion(text: &str, flags: u8) -> WebAuthnAssertion {
+    assertion_by(RP, text.as_bytes(), flags)
+}
+
+/// What a browser would get the key to sign for a web page: its client data
+/// JSON, whose challenge is `b64u(H(text))`. Never a vault approval.
+fn from_a_browser(text: &str) -> WebAuthnAssertion {
+    let challenge = URL_SAFE_NO_PAD.encode(crate::sha256(text.as_bytes()));
+    let cd = format!(r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"https://privasys.id","crossOrigin":false}}"#);
+    assertion_by("privasys.id", cd.as_bytes(), 0x05)
 }
 
 fn case(name: &str, text: &str, a: WebAuthnAssertion, expect: &str, error_contains: &str) -> Value {
@@ -72,17 +79,19 @@ fn compute() -> Value {
     let approval = crate::v2::binding_v2_text(&members, "delete", "users/test-subject-1/credential-vector", "-", 3, &approver, "-", &nonce, exp);
     let enrol = enrol_text("users/test-subject-1/credential-vector", &"a".repeat(64));
     json!({
-        "about": "Pinned credential vectors (wire formats §15.4, §15.5). Test key only, published on purpose: P-256 scalar 0x07 repeated, deterministic ECDSA (RFC 6979).",
+        "about": "Pinned credential vectors (wire formats §15.4, §15.5). The key is registered to the relying party privasys-vault: and signs authenticator_data || SHA-256(text), with the text handed to it as the client data hash over CTAP or the platform API; no browser is involved. Test key only, published on purpose: P-256 scalar 0x07 repeated, deterministic ECDSA (RFC 6979).",
         "credential": p,
         "approval_binding": {"members": members, "op": "delete", "handle": "users/test-subject-1/credential-vector",
             "target": "-", "policy_version": 3, "approver": approver, "holder_head": "-", "nonce": nonce, "exp": exp, "text": approval},
         "enrolment_text": enrol,
         "cases": [
-            case("an approval", &approval, assertion(&approval, ORIGIN, 0x05), "accepted", ""),
-            case("an enrolment", &enrol, assertion(&enrol, ORIGIN, 0x05), "accepted", ""),
-            case("from a sign-in page", &approval, assertion(&approval, "https://privasys.id", 0x05), "refused", "origin"),
-            case("without user verification", &approval, assertion(&approval, ORIGIN, 0x01), "refused", "UV"),
-            case("over another text", &approval, assertion(&enrol, ORIGIN, 0x05), "refused", "challenge"),
+            case("an approval", &approval, assertion(&approval, 0x05), "accepted", ""),
+            case("an enrolment", &enrol, assertion(&enrol, 0x05), "accepted", ""),
+            case("a browser sign-in over the same text", &approval, from_a_browser(&approval), "refused", "relying party"),
+            case("client data JSON signed under the vault relying party", &approval, assertion_by(RP, format!(r#"{{"type":"webauthn.get","challenge":"{}"}}"#, URL_SAFE_NO_PAD.encode(crate::sha256(approval.as_bytes()))).as_bytes(), 0x05), "refused", "does not verify"),
+            case("under a web domain", &approval, assertion_by("approve.privasys.id", approval.as_bytes(), 0x05), "refused", "relying party"),
+            case("without user verification", &approval, assertion(&approval, 0x01), "refused", "UV"),
+            case("over another text", &approval, assertion(&enrol, 0x05), "refused", "does not verify"),
         ],
     })
 }

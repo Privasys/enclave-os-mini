@@ -225,18 +225,6 @@ fn check_credential(c: &crate::types::CredentialPrincipal) -> Result<(), String>
         _ => return Err("a credential_id is 1 to 1023 bytes, base64url".into()),
     }
     crate::approvals::cose_key(&c.public_key)?;
-    if c.rp_id.is_empty() || c.rp_id.contains('/') || c.rp_id.contains('\n') {
-        return Err("a credential's rp_id is a host name".into());
-    }
-    if c.origins.is_empty() || c.origins.len() > 8 {
-        return Err("a credential names 1 to 8 approval page origins".into());
-    }
-    for o in &c.origins {
-        let host = o.strip_prefix("https://").ok_or("a credential's origins are https")?;
-        if host.is_empty() || host.contains('/') {
-            return Err(format!("origin {o:?} is not https://<host>"));
-        }
-    }
     if c.label.len() > 128 || c.label.contains('\n') {
         return Err("a credential's label is one line of at most 128 bytes".into());
     }
