@@ -867,6 +867,36 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
         _module_count += 1;
     }
 
+    // ── FIDO2 module (WebAuthn authenticator ceremonies) ─────────────
+    // Registered before the WASM module, so a FIDO2 message is handled by
+    // the FIDO2 module and never offered to the WASM module first (security
+    // review 2026-12-01).
+    #[cfg(feature = "fido2")]
+    {
+        let rp_id = config
+            .extra
+            .get("fido2_rp_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("privasys.org")
+            .to_string();
+        let rp_name = config
+            .extra
+            .get("fido2_rp_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Privasys")
+            .to_string();
+        // Optional explicit AAGUID allowlist from config.
+        // Default: Privasys Wallet only. Use ["*"] for open mode.
+        let aaguid_allowlist: Option<Vec<String>> = config
+            .extra
+            .get("fido2_aaguid_allowlist")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let aaguid_ref = aaguid_allowlist.as_deref();
+        let fido2 = enclave_os_fido2::Fido2Module::new(rp_id, rp_name, aaguid_ref);
+        crate::modules::register_module(Box::new(fido2));
+        _module_count += 1;
+    }
+
     // ── WASM module (Component Model runtime) ────────────────────────
     #[cfg(feature = "wasm")]
     {
@@ -893,33 +923,6 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
             enclave_os_wasm::sovereign_seal::derive_sovereign_root(&sealed_cfg.master_key()),
         );
         crate::modules::register_module(Box::new(enclave_os_wasm::WasmModuleHandle(wasm_static)));
-        _module_count += 1;
-    }
-
-    // ── FIDO2 module (WebAuthn authenticator ceremonies) ─────────────
-    #[cfg(feature = "fido2")]
-    {
-        let rp_id = config
-            .extra
-            .get("fido2_rp_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("privasys.org")
-            .to_string();
-        let rp_name = config
-            .extra
-            .get("fido2_rp_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Privasys")
-            .to_string();
-        // Optional explicit AAGUID allowlist from config.
-        // Default: Privasys Wallet only. Use ["*"] for open mode.
-        let aaguid_allowlist: Option<Vec<String>> = config
-            .extra
-            .get("fido2_aaguid_allowlist")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
-        let aaguid_ref = aaguid_allowlist.as_deref();
-        let fido2 = enclave_os_fido2::Fido2Module::new(rp_id, rp_name, aaguid_ref);
-        crate::modules::register_module(Box::new(fido2));
         _module_count += 1;
     }
 

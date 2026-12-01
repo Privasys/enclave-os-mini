@@ -47,13 +47,14 @@ mod base64_bytes {
 
 /// Top-level request envelope.
 ///
-/// The `Request::Data` payload is deserialized into this.  Exactly one of
-/// the fields should be `Some` — the WASM module checks them in order:
-/// `wasm_call`, `wasm_load`, `wasm_unload`, `wasm_list`.
-///
-/// If all fields are `None`, the WASM module declines the request
-/// (returning `None` so other modules can handle it).
+/// The `Request::Data` payload is deserialized into this. Unknown fields are
+/// refused, so a body meant for another module (a FIDO2 message with a
+/// `type`) never parses as a WASM command, and a WASM command can never ride
+/// inside such a body (security review 2026-12-01). Exactly one command must
+/// be set ([`WasmEnvelope::command_count`]); a body with none is declined so
+/// other modules can handle it, and a body with several is refused.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WasmEnvelope {
     /// Call an exported function on a loaded WASM app.
     #[serde(default)]
@@ -127,6 +128,29 @@ pub struct WasmEnvelope {
     /// **manager** role.
     #[serde(default)]
     pub wasm_set_dependencies: Option<WasmSetDependencies>,
+}
+
+impl WasmEnvelope {
+    /// How many commands the envelope carries; a valid request carries one.
+    pub fn command_count(&self) -> usize {
+        [
+            self.wasm_call.is_some(),
+            self.wasm_load.is_some(),
+            self.wasm_unload.is_some(),
+            self.wasm_list.is_some(),
+            self.wasm_schema.is_some(),
+            self.connect_call.is_some(),
+            self.mcp_tools.is_some(),
+            self.app_roles.is_some(),
+            self.wasm_freeze.is_some(),
+            self.wasm_funded_rps.is_some(),
+            self.wasm_rotate_key.is_some(),
+            self.wasm_set_dependencies.is_some(),
+        ]
+        .iter()
+        .filter(|set| **set)
+        .count()
+    }
 }
 
 /// Set an app's attested cross-enclave dependency set.
@@ -1460,5 +1484,41 @@ fn wit_type_to_json_schema(ty: &WitType) -> serde_json::Value {
             "items": { "type": "string", "enum": names },
             "uniqueItems": true,
         }),
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::WasmEnvelope;
+
+    fn parse(s: &str) -> Result<WasmEnvelope, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+
+    #[test]
+    fn a_fido2_body_never_parses_as_a_wasm_command() {
+        // The security review's example: a manager command riding in a
+        // FIDO2 message.
+        assert!(parse(r#"{"type":"register_begin","wasm_unload":{"name":"x"}}"#).is_err());
+        assert!(parse(r#"{"type":"register_begin"}"#).is_err());
+    }
+
+    #[test]
+    fn one_command_parses_and_counts_one() {
+        let e = parse(r#"{"wasm_unload":{"name":"x"}}"#).unwrap();
+        assert_eq!(e.command_count(), 1);
+        let e = parse(r#"{"wasm_list":{}}"#).unwrap();
+        assert_eq!(e.command_count(), 1);
+    }
+
+    #[test]
+    fn several_commands_count_more_than_one() {
+        let e = parse(r#"{"wasm_list":{},"wasm_unload":{"name":"x"}}"#).unwrap();
+        assert_eq!(e.command_count(), 2);
+    }
+
+    #[test]
+    fn an_empty_body_carries_no_command() {
+        assert_eq!(parse("{}").unwrap().command_count(), 0);
     }
 }

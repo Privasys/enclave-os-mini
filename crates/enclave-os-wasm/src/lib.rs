@@ -1742,6 +1742,20 @@ impl EnclaveModule for WasmModule {
             }
         };
 
+        // Exactly one command per request: none is another module's request,
+        // several is refused rather than run in some order.
+        match envelope.command_count() {
+            0 => return None,
+            1 => {}
+            _ => {
+                let err = serde_json::to_vec(&WasmManagementResult::Error {
+                    message: String::from("a request carries exactly one command"),
+                })
+                .unwrap_or_default();
+                return Some(Response::Data(err));
+            }
+        }
+
         // ── Platform OIDC role gate (load/unload/list) ──────────────
         // Every host-pushed control operation belongs here. `wasm_funded_rps`
         // was documented as manager-only but missing from this list, so an
