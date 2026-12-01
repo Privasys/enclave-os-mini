@@ -336,21 +336,14 @@ impl HolderState {
         if holder_id(root_pub) != st.holder_id {
             return Err("holder record: holder_id is not the hash of the genesis root".into());
         }
-        // A genesis's phones are a set, written sorted ascending by device id
-        // (wire formats §0), so every party hashes and reads the same bytes
-        // (Wallet's review, 2026-12-01).
+        // The order of the phones is checked only when a new genesis arrives
+        // (`check_genesis_order`), never on a replay of a stored record, so a
+        // record stored before that check stays readable (Security, 2026-12-01).
         let mut map = BTreeMap::new();
-        let mut last: Option<&String> = None;
         for (id, d) in devices {
-            if last.is_some_and(|l| l >= id) {
-                return Err(if last == Some(id) {
-                    "holder record: a genesis names a phone twice".into()
-                } else {
-                    "holder record: a genesis lists its phones sorted ascending by device id".into()
-                });
+            if map.insert(id.clone(), d.clone()).is_some() {
+                return Err("holder record: a genesis names a phone twice".into());
             }
-            last = Some(id);
-            map.insert(id.clone(), d.clone());
         }
         Ok(HolderState {
             root_pub: *root_pub,
@@ -527,6 +520,7 @@ impl HolderRecord {
                 if !nodes.is_empty() {
                     return Err("holder record: the record already has its genesis".into());
                 }
+                check_genesis_order(&st)?;
                 let state = HolderState::from_genesis(&st, &hash)?;
                 state.verify_signer(&st, &s.text, &s.signature)?;
             }
@@ -732,6 +726,20 @@ fn best_line(nodes: &[Node], children: &BTreeMap<&str, Vec<usize>>, from: usize)
         });
     }
     best.unwrap_or_default()
+}
+
+/// A new genesis lists its phones sorted ascending by device id: they are a set
+/// (wire formats §0), so every party hashes and reads the same bytes (Wallet's
+/// review, 2026-12-01). Checked when a genesis is received, never when a stored
+/// record is replayed.
+fn check_genesis_order(st: &Statement) -> Result<()> {
+    let Kind::Genesis { devices, .. } = &st.kind else {
+        return Ok(());
+    };
+    if !devices.windows(2).all(|w| w[0].0 < w[1].0) {
+        return Err("holder record: a genesis lists its phones sorted ascending by device id, each once".into());
+    }
+    Ok(())
 }
 
 /// Whether line `a` beats line `b`, both after the same fork (§7.1). `b` is

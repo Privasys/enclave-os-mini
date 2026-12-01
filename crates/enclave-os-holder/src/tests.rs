@@ -126,10 +126,16 @@ fn a_genesis_with_unsorted_phones_is_refused() {
     lines.reverse();
     let body = format!("{}\n2\n{}\n{}", hex(&root.public()), lines[0], lines[1]);
     let mut rec = HolderRecord::new(&hid).unwrap();
-    let e = rec
-        .apply(&root.sign(&text(&hid, 0, "-", "genesis", 0, "root", &body, 1)), NOW)
-        .unwrap_err();
+    let g = root.sign(&text(&hid, 0, "-", "genesis", 0, "root", &body, 1));
+    let e = rec.apply(&g, NOW).unwrap_err();
     assert!(e.contains("sorted ascending"), "{e}");
+    // A record stored before the check still replays (Security, 2026-12-01).
+    let stored = HolderRecord {
+        holder_id: hid.clone(),
+        statements: vec![StoredStatement { text: g.text.clone(), signature: g.signature.clone(), received_at: NOW }],
+    };
+    let r = stored.resolve().unwrap().unwrap();
+    assert!(r.state.devices.contains_key(&a.id()) && r.state.devices.contains_key(&b.id()));
 }
 
 #[test]
