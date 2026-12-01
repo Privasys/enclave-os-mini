@@ -73,10 +73,21 @@ impl OpBindingV2 {
     }
 }
 
-/// Write-time check of a profile's hardware pinning (wire formats §14): at
-/// most 64 entries, each 2 to 128 lower-case hex digits of whole bytes, no
-/// duplicates. Malformed values are refused here, never normalised.
+/// Write-time checks of a profile:
+/// - hardware pinning (wire formats §14): at most 64 entries, each 2 to 128
+///   lower-case hex digits of whole bytes, no duplicates. Malformed values are
+///   refused here, never normalised.
+/// - no attestation-server SPKI pin (security sweep 2026-12-01): the vault does
+///   not check `pinned_spki_sha256_hex` when it connects, so a policy may not
+///   set it and claim a protection it does not get. The field stays, always
+///   `null`, so stored policies and their digests are unchanged.
 pub fn check_platform_ids(profile: &AttestationProfile) -> Result<(), String> {
+    if profile.attestation_servers.iter().any(|s| s.pinned_spki_sha256_hex.is_some()) {
+        return Err(
+            "attestation_servers: pinned_spki_sha256_hex is not supported (the vault does not check it); leave it null"
+                .into(),
+        );
+    }
     let ids = &profile.allowed_platform_ids;
     if ids.len() > 64 {
         return Err("allowed_platform_ids: at most 64 platforms".into());
@@ -1113,6 +1124,16 @@ mod auto_migrate_tests {
         assert!(check_platform_ids(&p).unwrap_err().contains("twice"));
         p.allowed_platform_ids = (0..65).map(|i| format!("{i:04x}")).collect();
         assert!(check_platform_ids(&p).is_err());
+    }
+
+    #[test]
+    fn an_attestation_server_spki_pin_is_refused_when_written() {
+        // Security sweep 2026-12-01: the vault does not check the pin, so a
+        // policy may not set it.
+        let mut p = profile("aaaa", "code1", "aid1");
+        assert!(check_platform_ids(&p).is_ok());
+        p.attestation_servers[0].pinned_spki_sha256_hex = Some("ab".repeat(32));
+        assert!(check_platform_ids(&p).unwrap_err().contains("pinned_spki_sha256_hex"));
     }
 
     #[test]

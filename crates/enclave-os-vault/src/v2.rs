@@ -470,7 +470,13 @@ const SPENT_MAX: usize = 8192;
 pub fn spend_binding(text: &str, exp: u64, now: u64) -> bool {
     let key = sha256(text.as_bytes());
     let Ok(mut spent) = SPENT.lock() else { return false };
-    spent.retain(|_, e| *e >= now);
+    // Prune only when full (security sweep 2026-12-01): a scan of the whole
+    // table on every approval held the lock for no gain. An expired entry
+    // kept meanwhile matters to no one: every caller refuses an expired
+    // approval before it gets here.
+    if spent.len() >= SPENT_MAX {
+        spent.retain(|_, e| *e >= now);
+    }
     if spent.contains_key(&key) || spent.len() >= SPENT_MAX {
         return false;
     }
