@@ -432,6 +432,7 @@ impl WasmModule {
             hostname: meta.hostname.clone(),
             app_id: meta.app_id,
             direct_branch: meta.direct_branch,
+            owners: meta.owners.clone(),
         })
     }
 
@@ -1599,6 +1600,9 @@ pub struct DirectIdentity {
     pub hostname: String,
     pub app_id: Option<[u8; 16]>,
     pub direct_branch: Option<[u8; 32]>,
+    /// The app's owners (platform subjects from `wasm_load.owners`): the
+    /// first signed policy must come from one of them.
+    pub owners: Vec<String>,
 }
 
 static WASM_MODULE_GLOBAL: OnceLock<&'static WasmModule> = OnceLock::new();

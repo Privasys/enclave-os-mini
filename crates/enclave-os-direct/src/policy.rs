@@ -176,14 +176,27 @@ pub struct Pin {
 }
 
 /// Accepts a checked document against the current pin, returning the next
-/// pin. `subject` is the approver [`check_approval`] returned.
-pub fn accept(current: Option<&Pin>, doc: &Document, subject: &str) -> Result<Pin, String> {
-    if let Some(p) = current {
-        if subject != p.approver {
-            return Err(format!("apppolicy: {subject} does not approve this app's policy"));
+/// pin. `subject` is the approver [`check_approval`] returned. With no pin
+/// yet, the subject must be one of the app's `owners` (the platform subjects
+/// the control plane names when it loads the app): otherwise anyone could
+/// sign the first policy of an app they do not own and pin themselves
+/// (security sweep 2026-12-01, the VM runtime's first-policy fix).
+pub fn accept(current: Option<&Pin>, doc: &Document, subject: &str, owners: &[String]) -> Result<Pin, String> {
+    match current {
+        Some(p) => {
+            if subject != p.approver {
+                return Err(format!("apppolicy: {subject} does not approve this app's policy"));
+            }
+            if doc.seq <= p.seq {
+                return Err(format!("apppolicy: document seq {} is not newer than {}", doc.seq, p.seq));
+            }
         }
-        if doc.seq <= p.seq {
-            return Err(format!("apppolicy: document seq {} is not newer than {}", doc.seq, p.seq));
+        None => {
+            if !owners.iter().any(|o| o == subject) {
+                return Err(format!(
+                    "apppolicy: the first policy of an app must be approved by one of its owners; {subject} is not"
+                ));
+            }
         }
     }
     let approver = doc.approver.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| subject.to_string());
@@ -250,13 +263,34 @@ mod tests {
             dependencies: None, allowed_callers: None, constellation: None,
             domains: domains.map(|d| d.into_iter().map(String::from).collect()),
         };
-        let p1 = accept(None, &doc(1, Some(vec!["a.example.com"])), "owner").unwrap();
+        let owners = vec!["owner".to_string()];
+        let p1 = accept(None, &doc(1, Some(vec!["a.example.com"])), "owner", &owners).unwrap();
         assert_eq!(p1.domains, vec!["a.example.com"]);
-        let p2 = accept(Some(&p1), &doc(2, None), "owner").unwrap();
+        let p2 = accept(Some(&p1), &doc(2, None), "owner", &owners).unwrap();
         assert_eq!(p2.domains, vec!["a.example.com"], "absent keeps");
-        let p3 = accept(Some(&p2), &doc(3, Some(vec![])), "owner").unwrap();
+        let p3 = accept(Some(&p2), &doc(3, Some(vec![])), "owner", &owners).unwrap();
         assert!(p3.domains.is_empty(), "explicit empty clears");
-        assert!(accept(Some(&p3), &doc(3, None), "owner").is_err(), "not newer");
-        assert!(accept(Some(&p3), &doc(4, None), "someone").is_err(), "pinned approver");
+        assert!(accept(Some(&p3), &doc(3, None), "owner", &owners).is_err(), "not newer");
+        assert!(accept(Some(&p3), &doc(4, None), "someone", &owners).is_err(), "pinned approver");
+    }
+
+    // Security sweep 2026-12-01: the first policy of an app comes from one of
+    // its owners, or anyone could pin themselves on an app they do not own.
+    #[test]
+    fn the_first_policy_needs_an_owner() {
+        let doc = Document {
+            v: 1, app_id: "A".into(), seq: 1, issued_at: None, approver: None, owners: None,
+            dependencies: None, allowed_callers: None, constellation: None, domains: None,
+        };
+        let owners = vec!["alice".to_string(), "bob".to_string()];
+        assert!(accept(None, &doc, "bob", &owners).is_ok());
+        let e = accept(None, &doc, "mallory", &owners).unwrap_err();
+        assert!(e.contains("owners"), "{e}");
+        assert!(accept(None, &doc, "alice", &[]).is_err(), "no owners known: refused");
+        // Once pinned, the pin decides, not the owners list.
+        let p = accept(None, &doc, "alice", &owners).unwrap();
+        let mut next = doc.clone();
+        next.seq = 2;
+        assert!(accept(Some(&p), &next, "alice", &[]).is_ok());
     }
 }

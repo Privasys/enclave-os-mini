@@ -216,7 +216,12 @@ impl Direct {
 
     /// Accepts an owner-signed policy whose approval token the caller has
     /// verified (signature, issuer, audience, expiry). The sequence must move
-    /// forward from the sealed pin, and only its approver may sign the next.
+    /// forward from the sealed pin, and only its approver may sign the next;
+    /// the first must come from one of `owners`. Every domain must be free:
+    /// not held by another app here, and not `reserved` (another app's
+    /// platform hostname, or the platform's own app domain), so one app can
+    /// never take over another's name (security sweep 2026-12-01).
+    #[allow(clippy::too_many_arguments)]
     pub fn accept(
         &mut self,
         store: &dyn Store,
@@ -225,11 +230,23 @@ impl Direct {
         branch: &[u8; 32],
         parsed: &Parsed,
         approval: &Approval<'_>,
+        owners: &[String],
+        reserved: &dyn Fn(&str) -> bool,
     ) -> Result<Pin, String> {
         let subject = policy::check_approval(&parsed.doc, &parsed.raw, approval)?;
         let sealer = Sealer::for_branch(branch)?;
         let current: Option<PinRecord> = Self::load(&sealer, store, &pin_key(app));
-        let pin = policy::accept(current.as_ref().map(|r| &r.pin), &parsed.doc, &subject)?;
+        let pin = policy::accept(current.as_ref().map(|r| &r.pin), &parsed.doc, &subject, owners)?;
+        for d in &pin.domains {
+            let held = self.names.get(d).is_some_and(|n| n.app != app)
+                || self.apps.iter().any(|(other, a)| other != app && a.domains.iter().any(|x| x.eq_ignore_ascii_case(d)));
+            if held {
+                return Err(format!("apppolicy: {d} is already a domain of another app here"));
+            }
+            if d.eq_ignore_ascii_case(canonical) || reserved(d) {
+                return Err(format!("apppolicy: {d} is a platform name, not a domain an app may claim"));
+            }
+        }
         let rec = PinRecord { pin: pin.clone(), canonical: canonical.to_string() };
         Self::save(&sealer, store, &pin_key(app), &rec)?;
         let domains = pin.domains.clone();
@@ -238,6 +255,12 @@ impl Direct {
     }
 
     fn set_app(&mut self, store: &dyn Store, app: &str, canonical: &str, sealer: Sealer, pin: Option<Pin>, domains: Vec<String>) {
+        // A pin sealed before domains were checked may name a domain another
+        // app holds: the first holder keeps it, this app does not serve it.
+        let domains: Vec<String> = domains
+            .into_iter()
+            .filter(|d| !self.names.get(d).is_some_and(|n| n.app != app))
+            .collect();
         self.names.retain(|d, n| n.app != app || domains.contains(d));
         for d in &domains {
             if self.names.contains_key(d) {

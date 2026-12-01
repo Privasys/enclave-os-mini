@@ -236,8 +236,15 @@ pub fn handle_policy(
         nonce: claims.nonce.as_deref(),
         exp: claims.exp as i64,
     };
+    // Names no app may claim as a direct domain: every hostname registered
+    // in this enclave (each app's platform hostname), and every name under the
+    // parent domain of one (the platform's app domain, e.g. `apps.<platform>`,
+    // reserved for platform hostnames). A parent of fewer than three labels is
+    // not reserved, so an adopter's own domain is never caught.
+    let registered = cert_store::cert_store().hostnames();
+    let reserved = |d: &str| reserved_name(&registered, d);
     let accepted = match shared().lock() {
-        Ok(mut d) => d.accept(&HostStore, app, &identity.hostname, &branch, &parsed, &approval),
+        Ok(mut d) => d.accept(&HostStore, app, &identity.hostname, &branch, &parsed, &approval, &identity.owners, &reserved),
         Err(_) => return json_error(500, "direct: state lock poisoned"),
     };
     let pin = match accepted {
@@ -358,6 +365,24 @@ fn fetch(
     } else {
         enclave_os_egress::client::https_fetch(method, url, headers, body, roots, None)
     }
+}
+
+/// Whether `domain` is a platform name: a registered hostname, or a name
+/// under the parent domain (three labels or more) of one.
+fn reserved_name(registered: &[String], domain: &str) -> bool {
+    let d = domain.to_ascii_lowercase();
+    registered.iter().any(|h| {
+        let h = h.to_ascii_lowercase();
+        if d == h {
+            return true;
+        }
+        match h.split_once('.') {
+            Some((_, parent)) if parent.split('.').count() >= 3 => {
+                d == parent || d.ends_with(&format!(".{parent}"))
+            }
+            _ => false,
+        }
+    })
 }
 
 fn hex(b: &[u8]) -> String {

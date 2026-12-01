@@ -166,8 +166,22 @@ impl Transport for NoNetwork {
 }
 
 fn approve(shared: &Mutex<Direct>, store: &dyn Store, branch: &[u8; 32], seq: u64) -> Result<Pin, String> {
+    approve_as(shared, store, branch, seq, APP, CANONICAL, DOMAIN, &|_| false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approve_as(
+    shared: &Mutex<Direct>,
+    store: &dyn Store,
+    branch: &[u8; 32],
+    seq: u64,
+    app: &str,
+    canonical: &str,
+    domain: &str,
+    reserved: &dyn Fn(&str) -> bool,
+) -> Result<Pin, String> {
     let env = serde_json::json!({
-        "document": {"v": 1, "app_id": "a1", "seq": seq, "domains": [DOMAIN]},
+        "document": {"v": 1, "app_id": "a1", "seq": seq, "domains": [domain]},
         "approval_token": "t",
     })
     .to_string();
@@ -175,7 +189,7 @@ fn approve(shared: &Mutex<Direct>, store: &dyn Store, branch: &[u8; 32], seq: u6
     let op = binding(&handle_for("a1"), &document_digest(&parsed.raw), seq, "n", 99);
     let amr = vec!["webauthn".to_string()];
     let approval = Approval { sub: "owner", amr: &amr, vault_op: Some(&op), nonce: Some("n"), exp: 99 };
-    shared.lock().unwrap().accept(store, APP, CANONICAL, branch, &parsed, &approval)
+    shared.lock().unwrap().accept(store, app, canonical, branch, &parsed, &approval, &["owner".to_string()], reserved)
 }
 
 fn served_spki(shared: &Mutex<Direct>) -> String {
@@ -389,4 +403,26 @@ fn a_served_name_is_reprobed_for_health_but_not_reordered() {
     })
     .unwrap();
     assert_eq!(again, 0);
+}
+
+// Security sweep 2026-12-01: one app can never take another's name.
+#[test]
+fn an_app_cannot_claim_another_apps_domain_or_a_platform_name() {
+    let store = MemStore::default();
+    let shared = Mutex::new(Direct::new());
+    approve(&shared, &store, &[5u8; 32], 1).unwrap();
+    // A second app naming the first app's domain.
+    let e = approve_as(&shared, &store, &[6u8; 32], 1, "other", "other.apps.example.net", DOMAIN, &|_| false).unwrap_err();
+    assert!(e.contains("another app"), "{e}");
+    // Its own platform hostname, or a reserved platform name.
+    let e = approve_as(&shared, &store, &[6u8; 32], 1, "other", "other.apps.example.net", "other.apps.example.net", &|_| false)
+        .unwrap_err();
+    assert!(e.contains("platform name"), "{e}");
+    let e = approve_as(&shared, &store, &[6u8; 32], 1, "other", "other.apps.example.net", "victim.apps.example.net", &|d| {
+        d.ends_with(".apps.example.net")
+    })
+    .unwrap_err();
+    assert!(e.contains("platform name"), "{e}");
+    // The first app still holds its domain.
+    assert_eq!(shared.lock().unwrap().name(DOMAIN).unwrap().app, APP);
 }

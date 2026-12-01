@@ -193,6 +193,13 @@ impl CertStore {
     /// already lowercased, a registered one may not be). `None` when no app
     /// is registered for it.
     pub fn canonical_hostname(&self, hostname: &str) -> Option<String> {
+        // A registered hostname is always itself: an alias never redirects
+        // another app's platform name (security sweep 2026-12-01).
+        if let Ok(inner) = self.inner.read() {
+            if let Some(k) = inner.keys().find(|k| k.eq_ignore_ascii_case(hostname)) {
+                return Some(k.clone());
+            }
+        }
         let aliased = self.aliases.read().ok().and_then(|a| {
             a.get(hostname).cloned().or_else(|| {
                 a.iter()
@@ -211,10 +218,22 @@ impl CertStore {
     /// Sets the direct adopter hostnames served by the app registered as
     /// `canonical`, replacing its previous ones.
     pub fn set_aliases(&self, canonical: &str, aliases: &[String]) {
+        let registered: Vec<String> = self
+            .inner
+            .read()
+            .map(|inner| inner.keys().map(|k| k.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
         if let Ok(mut a) = self.aliases.write() {
             a.retain(|_, c| c != canonical);
             for alias in aliases {
-                a.insert(alias.clone(), canonical.to_string());
+                // Never a registered hostname, never another app's alias
+                // (security sweep 2026-12-01).
+                let lower = alias.to_ascii_lowercase();
+                let taken = registered.contains(&lower)
+                    || a.iter().any(|(k, c)| k.eq_ignore_ascii_case(alias) && c != canonical);
+                if !taken {
+                    a.insert(alias.clone(), canonical.to_string());
+                }
             }
         }
         self.generation.fetch_add(1, Ordering::Release);
