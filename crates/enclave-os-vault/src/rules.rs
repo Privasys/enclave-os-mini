@@ -47,6 +47,7 @@ pub(crate) fn handle_update_policy(
         let _ = audit_denial(ctx, &mut record, "UpdatePolicy", &caller, AuditDecision::Denied, &e);
         return VaultResponse::Error(e);
     }
+    let enrolments = binding.as_ref().map(|b| b.enrolments.clone()).unwrap_or_default();
     let (op, target) = ("update_policy_from", Ok(v2::update_from_target(&current, &canonical.pd)));
     let op_binding = crate::policy::OpBinding {
         policy_version: record.policy_version,
@@ -74,6 +75,23 @@ pub(crate) fn handle_update_policy(
         );
         return VaultResponse::Error(e);
     }
+    // A credential pinned by this change proves it is held, and is vouched for
+    // when it names a provider (wire formats §15.5).
+    let checked = match now_secs() {
+        Some(now) => crate::approvals::check_enrolments(
+            Some(&record.policy),
+            &new_policy,
+            handle,
+            &canonical.pd,
+            &enrolments,
+            now,
+        ),
+        None => Err(NO_TRUSTED_TIME.to_string()),
+    };
+    if let Err(e) = checked {
+        let _ = audit_denial(ctx, &mut record, "UpdatePolicy", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
     if let Err(e) = evaluate_op(
         &record.policy,
         Operation::UpdatePolicy,
@@ -98,20 +116,20 @@ pub(crate) fn handle_update_policy(
             format!("bound step-up added to rules {rules:?}"),
         ),
         // A holder addition (wire formats §13.8), likewise.
-        _ => match v2::holder_addition(&record.policy, &new_policy) {
+        _ => match v2::approver_addition(&record.policy, &new_policy) {
             Ok(rules) => (
-                "AddHolders",
+                "AddApprovers",
                 format!(
-                    "holders added: {} managers -> {}; Approvals added to rules {rules:?}",
+                    "approvers added: {} managers -> {}; Approvals added to rules {rules:?}",
                     record.policy.principals.managers.len(),
                     new_policy.principals.managers.len()
                 ),
             ),
-            Err(_) => match v2::holder_removal(&record.policy, &new_policy) {
+            Err(_) => match v2::approver_removal(&record.policy, &new_policy) {
                 Ok(rules) => (
-                    "RemoveHolders",
+                    "RemoveApprovers",
                     format!(
-                        "holders removed: {} managers -> {}; Approvals removed from rules {rules:?}",
+                        "approvers removed: {} managers -> {}; Approvals removed from rules {rules:?}",
                         record.policy.principals.managers.len(),
                         new_policy.principals.managers.len()
                     ),

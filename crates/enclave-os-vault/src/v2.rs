@@ -669,7 +669,7 @@ pub fn tightening_rules(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, 
 /// gains approvers: an owner may make this change even where `owner_can` does
 /// not list `Managers` or `Operations`. Returns the indices of the rules that
 /// gained a condition, or why it is not such an addition.
-pub fn holder_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
+pub fn approver_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
     use crate::types::Principal;
 
     // Everything but the operations and the managers: identical.
@@ -690,11 +690,11 @@ pub fn holder_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, S
     if nm.len() < om.len() || nm[..om.len()] != om[..] {
         return Err("a holder addition keeps every manager, in order".into());
     }
-    if !nm[om.len()..].iter().all(|p| matches!(p, Principal::Holder { .. })) {
+    if !nm[om.len()..].iter().all(|p| matches!(p, Principal::Holder { .. } | Principal::Credential(_))) {
         return Err("a holder addition adds holders only".into());
     }
     let holder_slot = |r: &PrincipalRef| match r {
-        PrincipalRef::Manager(i) => matches!(nm.get(*i as usize), Some(Principal::Holder { .. })),
+        PrincipalRef::Manager(i) => matches!(nm.get(*i as usize), Some(Principal::Holder { .. } | Principal::Credential(_))),
         _ => false,
     };
     if old.operations.len() != new.operations.len() {
@@ -739,14 +739,14 @@ pub fn holder_addition(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, S
 }
 
 /// Whether `new` differs from `old` only by removing pinned wallet holders
-/// (wire formats §13.9), the reverse of [`holder_addition`]: some `Approvals`
+/// (wire formats §13.9), the reverse of [`approver_addition`]: some `Approvals`
 /// conditions from holder slots dropped from rules, and zero or more `Holder`
 /// principals dropped from the end of the managers. Nothing else changes.
 /// `old` must have every holder guard rule changes (§13.8), so the key's
 /// `UpdatePolicy` rule already requires the holders' own approval of this
 /// change: the owner's sign-in alone cannot remove a holder. Returns the
 /// indices of the rules that lost a condition.
-pub fn holder_removal(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
+pub fn approver_removal(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, String> {
     use crate::types::Principal;
 
     // The guard that makes the holders approve this very change.
@@ -768,11 +768,11 @@ pub fn holder_removal(old: &KeyPolicy, new: &KeyPolicy) -> Result<Vec<usize>, St
     if nm.len() > om.len() || om[..nm.len()] != nm[..] {
         return Err("a holder removal keeps the other managers, in order, and drops from the end".into());
     }
-    if !om[nm.len()..].iter().all(|p| matches!(p, Principal::Holder { .. })) {
+    if !om[nm.len()..].iter().all(|p| matches!(p, Principal::Holder { .. } | Principal::Credential(_))) {
         return Err("a holder removal removes holders only".into());
     }
     let holder_slot = |r: &PrincipalRef| match r {
-        PrincipalRef::Manager(i) => matches!(om.get(*i as usize), Some(Principal::Holder { .. })),
+        PrincipalRef::Manager(i) => matches!(om.get(*i as usize), Some(Principal::Holder { .. } | Principal::Credential(_))),
         _ => false,
     };
     if old.operations.len() != new.operations.len() {
@@ -1133,7 +1133,7 @@ mod tests {
         // neither Managers nor Operations is in owner_can.
         for old in [open_app_key(), tightened(&open_app_key())] {
             let new = with_holder(&old);
-            assert_eq!(holder_addition(&typed(&old), &typed(&new)).unwrap(), vec![3]);
+            assert_eq!(approver_addition(&typed(&old), &typed(&new)).unwrap(), vec![3]);
             owner_update(&old, &new).unwrap();
             // A manager may not.
             assert!(crate::policy::evaluate_policy_update(
@@ -1147,7 +1147,7 @@ mod tests {
         let old = with_holder(&open_app_key());
         let mut new = old.clone();
         new["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
-        assert_eq!(holder_addition(&typed(&old), &typed(&new)).unwrap(), vec![1]);
+        assert_eq!(approver_addition(&typed(&old), &typed(&new)).unwrap(), vec![1]);
         owner_update(&old, &new).unwrap();
         // Two holders at once, both required on one rule.
         let old = open_app_key();
@@ -1158,11 +1158,11 @@ mod tests {
     }
 
     #[test]
-    fn anything_but_a_holder_addition_is_refused() {
+    fn anything_but_a_approver_addition_is_refused() {
         let old = open_app_key();
         let base = with_holder(&old);
         let refused = |new: serde_json::Value, why: &str| {
-            assert!(holder_addition(&typed(&old), &typed(&new)).is_err(), "{why}");
+            assert!(approver_addition(&typed(&old), &typed(&new)).is_err(), "{why}");
             assert!(owner_update(&old, &new).is_err(), "{why}");
         };
         // A holder added but never required.
@@ -1206,8 +1206,8 @@ mod tests {
         refused(v, "principal dropped");
         // The reverse is not an addition (it is a removal, §13.9).
         let (o, n) = (with_holder(&old), old.clone());
-        assert!(holder_addition(&typed(&o), &typed(&n)).is_err(), "removal");
-        assert!(holder_removal(&typed(&o), &typed(&n)).is_ok(), "removal");
+        assert!(approver_addition(&typed(&o), &typed(&n)).is_err(), "removal");
+        assert!(approver_removal(&typed(&o), &typed(&n)).is_ok(), "removal");
         // Managers or Operations frozen.
         for f in ["Managers", "Operations"] {
             let mut frozen = old.clone();
@@ -1225,7 +1225,7 @@ mod tests {
         // rule, not here).
         let old = with_holder(&open_app_key());
         let new = open_app_key();
-        assert_eq!(holder_removal(&typed(&old), &typed(&new)).unwrap(), vec![3]);
+        assert_eq!(approver_removal(&typed(&old), &typed(&new)).unwrap(), vec![3]);
         owner_update(&old, &new).unwrap();
         // A manager may not.
         assert!(crate::policy::evaluate_policy_update(
@@ -1241,15 +1241,15 @@ mod tests {
         let mut one = open_app_key();
         one["principals"]["managers"].as_array_mut().unwrap().push(holder('a'));
         one["operations"][3]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
-        assert_eq!(holder_removal(&typed(&two), &typed(&one)).unwrap(), vec![3]);
+        assert_eq!(approver_removal(&typed(&two), &typed(&one)).unwrap(), vec![3]);
         owner_update(&two, &one).unwrap();
     }
 
     #[test]
-    fn anything_but_a_holder_removal_is_refused() {
+    fn anything_but_a_approver_removal_is_refused() {
         let old = with_holder(&tightened(&open_app_key()));
         let refused = |new: serde_json::Value, why: &str| {
-            assert!(holder_removal(&typed(&old), &typed(&new)).is_err(), "{why}");
+            assert!(approver_removal(&typed(&old), &typed(&new)).is_err(), "{why}");
             assert!(owner_update(&old, &new).is_err(), "{why}");
         };
         // The step-up dropped too.
@@ -1264,7 +1264,7 @@ mod tests {
         half["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
         let mut v = half.clone();
         v["operations"][3]["requires"].as_array_mut().unwrap().pop();
-        assert!(holder_removal(&typed(&half), &typed(&v)).is_err(), "update rule left unguarded");
+        assert!(approver_removal(&typed(&half), &typed(&v)).is_err(), "update rule left unguarded");
         // Another field changed alongside.
         let mut v = tightened(&open_app_key());
         v["lifecycle"]["ttl_seconds"] = serde_json::json!(3600);
@@ -1280,7 +1280,7 @@ mod tests {
         unguarded["operations"][1]["requires"].as_array_mut().unwrap().push(approvals(&[1]));
         let mut v = unguarded.clone();
         v["operations"][1]["requires"].as_array_mut().unwrap().pop();
-        assert!(holder_removal(&typed(&unguarded), &typed(&v)).is_err(), "old policy unguarded");
+        assert!(approver_removal(&typed(&unguarded), &typed(&v)).is_err(), "old policy unguarded");
     }
 }
 

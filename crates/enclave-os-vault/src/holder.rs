@@ -20,9 +20,9 @@ use base64::Engine;
 use enclave_os_holder::{HolderRecord, SignedStatement};
 use enclave_os_kvstore::SealedKvStore;
 
-use crate::policy::OpBinding;
+
 use crate::types::{
-    ApprovalEntry, ApprovalProof, Condition, KeyPolicy, Principal, PrincipalRef, VaultResponse,
+    Condition, KeyPolicy, Principal, PrincipalRef, VaultResponse,
 };
 
 fn holder_key(holder_id: &str) -> Vec<u8> {
@@ -158,15 +158,19 @@ pub(crate) fn handle_get(holder_id: &str) -> VaultResponse {
 }
 
 // ---------------------------------------------------------------------------
-//  Write-time checks (wire formats §13.1, §13.2)
+//  Write-time checks (wire formats §13.1, §13.2, §15.2, §15.5)
 // ---------------------------------------------------------------------------
 
-/// A holder whose approval a rule requires also guards every change of the
-/// rules (§13.8): every rule that lets a person `UpdatePolicy` has an
-/// `Approvals` condition naming it. Otherwise a sign-in alone could change
-/// the rules and drop the holder, and pinning would protect nothing.
+/// A pinned approver (a holder or a credential) whose approval a rule
+/// requires also guards every change of the rules (§13.8): every rule that
+/// lets a person `UpdatePolicy` has an `Approvals` condition naming it.
+/// Otherwise a sign-in alone could change the rules and drop the pin, and
+/// pinning would protect nothing.
 fn check_guards_rule_changes(policy: &KeyPolicy) -> Result<(), String> {
     use crate::types::Operation;
+    let pinned = |r: &PrincipalRef| {
+        matches!(slot(policy, *r), Some(Principal::Holder { .. }) | Some(Principal::Credential(_)))
+    };
     let approvals_from = |rule: &crate::types::OperationRule| -> BTreeSet<String> {
         rule.requires
             .iter()
@@ -175,6 +179,7 @@ fn check_guards_rule_changes(policy: &KeyPolicy) -> Result<(), String> {
                 _ => None,
             })
             .flatten()
+            .filter(|r| pinned(r))
             .map(|r| format!("{r:?}"))
             .collect()
     };
@@ -194,21 +199,15 @@ fn check_guards_rule_changes(policy: &KeyPolicy) -> Result<(), String> {
         if let Some(missing) = used.iter().find(|r| !here.contains(*r)) {
             return Err(format!(
                 "rule {i} lets a person change the rules without the approval of {missing}, \
-                 whose approval another rule requires: a holder must also approve rule changes"
+                 whose approval another rule requires: a pinned approver must also approve rule changes"
             ));
         }
     }
     Ok(())
 }
 
-/// The principal a person slot names, if the slot exists.
 fn slot(policy: &KeyPolicy, r: PrincipalRef) -> Option<&Principal> {
-    match r {
-        PrincipalRef::Owner => Some(&policy.principals.owner),
-        PrincipalRef::Manager(i) => policy.principals.managers.get(i as usize),
-        PrincipalRef::Auditor(i) => policy.principals.auditors.get(i as usize),
-        PrincipalRef::Tee(_) | PrincipalRef::AnyTee => None,
-    }
+    crate::approvals::slot(policy, r)
 }
 
 fn check_holder_id(id: &str) -> Result<(), String> {
@@ -219,170 +218,132 @@ fn check_holder_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// Refuse a policy that places a holder or an `Approvals` condition where this
-/// build cannot check it. A policy that names neither passes unchanged.
-pub fn check_policy(policy: &KeyPolicy) -> Result<(), String> {
-    for p in &policy.principals.tees {
-        if matches!(p, Principal::Holder { .. }) {
-            return Err("a Holder principal may sit only in owner, managers or auditors".into());
+/// A pinned credential's fields, as §15.5 requires them.
+fn check_credential(c: &crate::types::CredentialPrincipal) -> Result<(), String> {
+    match URL_SAFE_NO_PAD.decode(&c.credential_id) {
+        Ok(b) if !b.is_empty() && b.len() <= 1023 => {}
+        _ => return Err("a credential_id is 1 to 1023 bytes, base64url".into()),
+    }
+    crate::approvals::cose_key(&c.public_key)?;
+    if c.rp_id.is_empty() || c.rp_id.contains('/') || c.rp_id.contains('\n') {
+        return Err("a credential's rp_id is a host name".into());
+    }
+    if c.origins.is_empty() || c.origins.len() > 8 {
+        return Err("a credential names 1 to 8 approval page origins".into());
+    }
+    for o in &c.origins {
+        let host = o.strip_prefix("https://").ok_or("a credential's origins are https")?;
+        if host.is_empty() || host.contains('/') {
+            return Err(format!("origin {o:?} is not https://<host>"));
         }
     }
-    // Who calls for a key a holder owns is not decided (§13.1): not yet.
-    if matches!(policy.principals.owner, Principal::Holder { .. }) {
-        return Err("a Holder may not own a key in this build: name it as a manager".into());
-    }
-    let people = core::iter::once(&policy.principals.owner)
-        .chain(&policy.principals.managers)
-        .chain(&policy.principals.auditors);
-    for p in people {
-        if let Principal::Holder { holder_id } = p {
-            check_holder_id(holder_id)?;
-        }
-    }
-    check_guards_rule_changes(policy)?;
-    for rule in &policy.operations {
-        for c in &rule.requires {
-            let Condition::Approvals {
-                from,
-                min_distinct,
-                distinct_from_proposer,
-            } = c
-            else {
-                continue;
-            };
-            if from.is_empty() {
-                return Err("an Approvals condition names no approver".into());
-            }
-            let distinct: BTreeSet<String> = from.iter().map(|r| format!("{r:?}")).collect();
-            if distinct.len() != from.len() {
-                return Err("an Approvals condition names an approver twice".into());
-            }
-            for r in from {
-                match slot(policy, *r) {
-                    Some(Principal::Holder { .. }) => {}
-                    Some(_) => {
-                        return Err(format!(
-                            "Approvals from {r:?}: this build checks approvals from Holder principals only"
-                        ))
-                    }
-                    None => return Err(format!("Approvals from {r:?}: no such person slot")),
-                }
-            }
-            if *min_distinct == 0 || *min_distinct as usize > from.len() {
-                return Err("Approvals min_distinct must be at least 1 and at most the number of approvers".into());
-            }
-            if *distinct_from_proposer {
-                return Err("Approvals distinct_from_proposer is not supported yet: set it to false".into());
-            }
-        }
+    if c.label.len() > 128 || c.label.contains('\n') {
+        return Err("a credential's label is one line of at most 128 bytes".into());
     }
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-//  The Approvals condition (wire formats §13.4)
-// ---------------------------------------------------------------------------
-
-/// Check an `Approvals` condition against the proofs the request carries.
-/// Each valid proof for a slot in `from` counts once; the condition holds when
-/// at least `min_distinct` slots have one. Each counted proof is spent.
-pub(crate) fn check_approvals(
-    policy: &KeyPolicy,
-    from: &[PrincipalRef],
-    min_distinct: u32,
-    handle: &str,
-    op_binding: Option<&OpBinding>,
-    now: u64,
-) -> Result<(), String> {
-    let binding = op_binding.ok_or("Approvals: this operation carries no binding")?;
-    let v2 = binding
-        .v2
-        .as_ref()
-        .ok_or("Approvals: this operation has no binding v2 form")?;
-    let members = v2
-        .members
-        .as_ref()
-        .ok_or("Approvals: the request must name its members")?;
-    let target = v2.target.as_ref().map_err(|e| format!("Approvals: {e}"))?;
-    let (_, own, _) = crate::v2::own_identity()?;
-    crate::v2::check_members(members, &own)?;
-
-    let mut counted: Vec<PrincipalRef> = Vec::new();
-    let mut reasons: Vec<String> = Vec::new();
-    for entry in &v2.approvals {
-        if counted.contains(&entry.approver) {
-            continue;
-        }
-        if !from.contains(&entry.approver) {
-            reasons.push(format!("{:?}: not an approver of this rule", entry.approver));
-            continue;
-        }
-        match check_one(policy, entry, members, v2.op, handle, target, binding.policy_version, now) {
-            Ok(()) => counted.push(entry.approver),
-            Err(e) => reasons.push(format!("{:?}: {e}", entry.approver)),
-        }
-        if counted.len() >= min_distinct as usize {
-            return Ok(());
+/// The write-time checks on who sits where and who may approve (wire formats
+/// §13.1, §13.2, §15.2, §15.4, §15.5). A policy that names no provider, holder,
+/// credential or `Approvals` condition passes unchanged.
+pub fn check_policy(policy: &KeyPolicy) -> Result<(), String> {
+    crate::providers::check_providers(policy)?;
+    for p in &policy.principals.tees {
+        if !matches!(p, Principal::Tee(_)) {
+            return Err("only Tee principals sit in tees".into());
         }
     }
-    Err(format!(
-        "Approvals: {} of {} approvals{}",
-        counted.len(),
-        min_distinct,
-        if reasons.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", reasons.join("; "))
+    // Who calls for a key a holder owns is not decided (§13.1): not yet. A
+    // credential never calls, so it never owns.
+    if matches!(policy.principals.owner, Principal::Holder { .. } | Principal::Credential(_)) {
+        return Err("a Holder or a Credential may not own a key: name it as a manager".into());
+    }
+    let has_providers = !policy.providers.is_empty();
+    let people = core::iter::once(&policy.principals.owner)
+        .chain(&policy.principals.managers)
+        .chain(&policy.principals.auditors);
+    for p in people {
+        match p {
+            Principal::Holder { holder_id } => check_holder_id(holder_id)?,
+            Principal::Credential(c) => {
+                check_credential(c)?;
+                if let Some(by) = &c.enrolled_by {
+                    if policy.providers.get(by.provider as usize).is_none() || by.sub.is_empty() {
+                        return Err("a credential's enrolled_by names a provider of the key and a subject".into());
+                    }
+                }
+            }
+            Principal::Oidc { provider: Some(i), issuer, .. } => {
+                if policy.providers.get(*i as usize).is_none() {
+                    return Err(format!("a principal names provider {i}, which the key does not list"));
+                }
+                if !issuer.is_empty() {
+                    return Err("a principal at one of the key's providers names no issuer".into());
+                }
+            }
+            Principal::Oidc { provider: None, .. } if has_providers => {
+                return Err("a key that lists providers names each principal's provider by index".into());
+            }
+            Principal::Oidc { provider: None, .. } | Principal::Tee(_) => {}
         }
-    ))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_one(
-    policy: &KeyPolicy,
-    entry: &ApprovalEntry,
-    members: &[String],
-    op: &str,
-    handle: &str,
-    target: &str,
-    policy_version: u32,
-    now: u64,
-) -> Result<(), String> {
-    let Some(Principal::Holder { holder_id }) = slot(policy, entry.approver) else {
-        return Err("the slot holds no Holder".into());
-    };
-    let ApprovalProof::Holder(p) = &entry.proof;
-    if now > p.exp || p.exp > now.saturating_add(crate::v2::max_lifetime(op)) {
-        return Err("approval expiry out of range".into());
     }
-    match URL_SAFE_NO_PAD.decode(&p.nonce) {
-        Ok(n) if n.len() == 16 => {}
-        _ => return Err("nonce is not 16 bytes, base64url".into()),
+    // A credential is pinned once.
+    let ids: Vec<&str> = policy
+        .principals
+        .managers
+        .iter()
+        .chain(&policy.principals.auditors)
+        .filter_map(|p| match p {
+            Principal::Credential(c) => Some(c.credential_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err("a credential is pinned twice".into());
     }
-    for (name, value) in [
-        ("handle", handle),
-        ("target", target),
-        ("holder_head", p.holder_head.as_str()),
-        ("nonce", p.nonce.as_str()),
-    ] {
-        crate::v2::check_line(name, value)?;
-    }
-    // The tail it carries first, so a vault that is behind learns the head.
-    let record = put(holder_id, &p.statements)?;
-    let text = crate::v2::binding_v2_text(
-        members,
-        op,
-        handle,
-        target,
-        policy_version,
-        holder_id,
-        &p.holder_head,
-        &p.nonce,
-        p.exp,
-    );
-    record.verify_approval(&p.device_id, &p.holder_head, &text, &p.signature)?;
-    if !crate::v2::spend_binding(&text, p.exp, now) {
-        return Err("this approval was already used".into());
+    check_guards_rule_changes(policy)?;
+    for rule in &policy.operations {
+        for c in &rule.requires {
+            match c {
+                // A step-up reads the default provider's token; a key with its
+                // own providers asks for consent with Approvals (wire formats §15.4).
+                Condition::OidcStepUp { .. } if has_providers => {
+                    return Err("a key that lists providers asks for consent with Approvals, not OidcStepUp".into());
+                }
+                Condition::OidcStepUp { .. } => {}
+                Condition::Approvals {
+                    from,
+                    min_distinct,
+                    distinct_from_proposer: _,
+                } => {
+                    if from.is_empty() {
+                        return Err("an Approvals condition names no approver".into());
+                    }
+                    let distinct: BTreeSet<String> = from.iter().map(|r| format!("{r:?}")).collect();
+                    if distinct.len() != from.len() {
+                        return Err("an Approvals condition names an approver twice".into());
+                    }
+                    for r in from {
+                        match slot(policy, *r) {
+                            Some(p) if crate::approvals::slot_can_consent(policy, p) => {}
+                            Some(_) => {
+                                return Err(format!(
+                                    "Approvals from {r:?}: this slot cannot consent (a provider that \
+                                     does not bind operations identifies people; they approve with a \
+                                     pinned credential)"
+                                ))
+                            }
+                            None => return Err(format!("Approvals from {r:?}: no such person slot")),
+                        }
+                    }
+                    if *min_distinct == 0 || *min_distinct as usize > from.len() {
+                        return Err(
+                            "Approvals min_distinct must be at least 1 and at most the number of approvers".into(),
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

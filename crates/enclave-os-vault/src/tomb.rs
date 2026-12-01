@@ -86,7 +86,7 @@ fn finish_delete(store: &mut SealedKvStore, handle: &str) -> Result<(), String> 
     };
     let owner = serde_json::from_slice::<KeyRecord>(&bytes)
         .ok()
-        .and_then(|r| crate::owner_oidc_sub(&r.policy.principals.owner));
+        .and_then(|r| crate::owner_index_id(&r.policy));
     store
         .delete(&crate::record_key(handle))
         .map_err(|e| format!("kv delete failed: {e}"))?;

@@ -24,7 +24,12 @@ pub(crate) fn check_grant_for_handle(
             grant.scope
         ));
     }
-    if owner_oidc_sub(&grant.policy.principals.owner).as_deref() != Some(grant.sub.as_str()) {
+    // An owner at one of the key's own providers (wire formats §15.3) is not
+    // the grant's subject, who pays: the creation then needs the owner's own
+    // bearer, checked in `handle_create`.
+    if !owner_at_provider(&grant.policy)
+        && owner_oidc_sub(&grant.policy.principals.owner).as_deref() != Some(grant.sub.as_str())
+    {
         return Err("grant policy owner does not match the grant subject".into());
     }
     Ok(())
@@ -212,7 +217,14 @@ pub(crate) fn new_key_policy(
         }
         // The key stays its owner's: a grant creates keys for its subject
         // only, carried or not, so the caller cannot name another owner.
-        if owner_oidc_sub(&policy.principals.owner).as_deref() != Some(grant.sub.as_str()) {
+        if owner_at_provider(&policy) {
+            // The grant's subject pays and does not name this owner: only the
+            // owner itself, by its provider's bearer, may carry the policy.
+            match resolve_caller(&policy, ctx) {
+                Some((_, CallerRole::Owner)) => {}
+                _ => return Err("a carried policy whose owner is at one of its providers is carried by that owner only".into()),
+            }
+        } else if owner_oidc_sub(&policy.principals.owner).as_deref() != Some(grant.sub.as_str()) {
             return Err("a carried policy must name the grant's subject as its owner".into());
         }
         check_renewal_caller(&policy, ctx)?;
@@ -247,6 +259,21 @@ pub(crate) fn new_key_policy(
     // A first creation: the grant's policy, which must ask for approvals.
     let policy = normalise_policy(grant.policy.clone());
     crate::holder::check_policy(&policy)?;
+    // An owner at one of the key's providers creates it with its own bearer,
+    // verified for that provider (wire formats §15.3): the grant's subject
+    // only pays, so nobody plants a key in another person's name.
+    if owner_at_provider(&policy) {
+        match resolve_caller(&policy, ctx) {
+            Some((_, CallerRole::Owner)) => {}
+            _ => {
+                return Err(
+                    "this key's owner is at one of its providers: create it with the owner's own \
+                     token from that provider"
+                        .into(),
+                )
+            }
+        }
+    }
     crate::policy::check_policy_platform_ids(&policy)?;
     v2::check_approval_by_default(&policy, grant.exportable)?;
     Ok(NewKeyPolicy {
@@ -364,10 +391,22 @@ pub(crate) fn handle_create(
         }
     }
     let binding = extras.binding.take();
+    let enrolments = binding.as_ref().map(|b| b.enrolments.clone()).unwrap_or_default();
     let chosen = match new_key_policy(&grant, extras, ctx) {
         Ok(c) => c,
         Err(e) => return VaultResponse::Error(e),
     };
+    // A first creation that pins credentials carries their enrolments, as a
+    // rules change does (wire formats §15.5). A renewal copies or carries a
+    // policy whose credentials were enrolled when they were added.
+    if first_creation {
+        let checked = v2::stored_policy_digest(&chosen.policy).and_then(|pd| {
+            crate::approvals::check_enrolments(None, &chosen.policy, handle, &pd, &enrolments, now)
+        });
+        if let Err(e) = checked {
+            return VaultResponse::Error(e);
+        }
+    }
     // The owner's bound create approval, checked against exactly the policy
     // stored: never a grant alone.
     let created_by_owner_approval = rule == NameRule::ReCreated;
@@ -382,7 +421,7 @@ pub(crate) fn handle_create(
         }
     }
     let exportable = chosen.exportable;
-    let owner_sub = match owner_oidc_sub(&chosen.policy.principals.owner) {
+    let owner_sub = match owner_index_id(&chosen.policy) {
         Some(s) => s,
         None => return VaultResponse::Error("the key's owner is not an OIDC subject".into()),
     };

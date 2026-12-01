@@ -14,13 +14,17 @@
 //! See `docs/vault.md` for the full design and `Cargo.toml` for
 //! dependencies.
 
+pub mod approvals;
 pub mod audit;
 pub mod crypto;
 pub mod grant;
 pub mod holder;
 #[cfg(test)]
 mod holder_vectors;
+#[cfg(test)]
+mod credential_vectors;
 pub mod policy;
+pub mod providers;
 pub mod quote;
 pub mod signing;
 pub mod threshold;
@@ -526,11 +530,44 @@ pub(crate) fn expired(record: &KeyRecord) -> bool {
     now_secs().map_or(true, |now| now > record.expires_at)
 }
 
+/// The owner's subject at the vault's DEFAULT provider: what grants, re-created
+/// names and threshold sessions are checked against. `None` for an owner at
+/// one of the key's own providers (wire formats §15.2), which those paths do
+/// not take in this build.
 pub(crate) fn owner_oidc_sub(owner: &Principal) -> Option<String> {
     match owner {
-        Principal::Oidc { sub, .. } => Some(sub.clone()),
-        Principal::Tee(_) | Principal::Holder { .. } => None,
+        Principal::Oidc { sub, provider: None, .. } => Some(sub.clone()),
+        Principal::Oidc { provider: Some(_), .. }
+        | Principal::Tee(_)
+        | Principal::Holder { .. }
+        | Principal::Credential(_) => None,
     }
+}
+
+/// Whether the key's owner is a principal at one of its own providers.
+pub(crate) fn owner_at_provider(policy: &KeyPolicy) -> bool {
+    matches!(policy.principals.owner, Principal::Oidc { provider: Some(_), .. })
+}
+
+/// The id a key is listed under for its owner (`ListKeys`): the subject for an
+/// owner at the default provider, as before. For an owner at one of the key's
+/// providers, `p:<H(iss "\n" aud)>`: which claim names the person is the key's
+/// own choice, so a lister is matched against each listed key's policy by its
+/// verified bearer (`read::handle_list`).
+pub(crate) fn owner_index_id(policy: &KeyPolicy) -> Option<String> {
+    match &policy.principals.owner {
+        Principal::Oidc { provider: Some(i), .. } => {
+            let p = policy.providers.get(*i as usize)?;
+            Some(provider_index_id(&p.iss, &p.aud))
+        }
+        other => owner_oidc_sub(other),
+    }
+}
+
+/// The owner index id of the keys owned at the provider `iss` plus `aud`.
+pub(crate) fn provider_index_id(iss: &str, aud: &str) -> String {
+    let h = ring::digest::digest(&ring::digest::SHA256, format!("{iss}\n{aud}").as_bytes());
+    format!("p:{}", crate::quote::hex_encode(h.as_ref()))
 }
 
 #[cfg(test)]
@@ -572,6 +609,7 @@ mod step1_tests {
             issuer: "https://privasys.id".into(),
             sub: "someone-else".into(),
             required_roles: vec![],
+            provider: None,
         };
         let e = successor_check(&old, &after, Some(&other), Some(50)).unwrap_err();
         assert!(e.contains("another owner"), "{e}");
@@ -730,6 +768,7 @@ mod tombstone_tests {
             ),
             fido2_user: None,
             app_name: None,
+            bearer: None,
         }
     }
 
@@ -1026,6 +1065,7 @@ mod tombstone_tests {
                 members: Vec::new(),
                 replaced_pd: Some(v2::stored_policy_digest(&policy).unwrap()),
                 approvals: Vec::new(),
+                enrolments: Vec::new(),
             };
             handle_update_policy(h, &raw, Some(binding), &ctx("alice"))
         };
@@ -1292,6 +1332,7 @@ mod tombstone_tests {
                     statements: Vec::new(),
                 }),
             }],
+            enrolments: Vec::new(),
         }
     }
 
@@ -1328,13 +1369,13 @@ mod tombstone_tests {
         }
         // A phone the record does not know.
         let mut stranger = approved_delete(key, &h, 1, 4, NOW + 300);
-        let crate::types::ApprovalProof::Holder(p) = &mut stranger.approvals[0].proof;
+        let crate::types::ApprovalProof::Holder(p) = &mut stranger.approvals[0].proof else { unreachable!() };
         p.device_id = phone_id(&phone());
         let e = refused(stranger, "alice");
         assert!(e.contains("not enrolled"), "{e}");
         // An unknown head asks for the record.
         let mut ahead = approved_delete(key, &h, 1, 5, NOW + 300);
-        let crate::types::ApprovalProof::Holder(p) = &mut ahead.approvals[0].proof;
+        let crate::types::ApprovalProof::Holder(p) = &mut ahead.approvals[0].proof else { unreachable!() };
         p.holder_head = "7".repeat(64);
         let e = refused(ahead, "alice");
         assert!(e.contains("send the holder record"), "{e}");
@@ -1359,8 +1400,8 @@ mod tombstone_tests {
             policy_version: 1,
             v2: Some(crate::policy::OpBindingV2::from_request("delete", Ok("-".into()), Some(b))),
         };
-        holder::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, key, Some(&binding), NOW).unwrap();
-        let e = holder::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, key, Some(&binding), NOW).unwrap_err();
+        crate::approvals::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, false, key, Some(&binding), &ctx("alice"), NOW).unwrap();
+        let e = crate::approvals::check_approvals(&policy, &[PrincipalRef::Manager(0)], 1, false, key, Some(&binding), &ctx("alice"), NOW).unwrap_err();
         assert!(e.contains("already used"), "{e}");
     }
 
@@ -1376,10 +1417,12 @@ mod tombstone_tests {
             p.operations[0].requires = vec![Condition::Approvals { from, min_distinct: min, distinct_from_proposer: dfp }];
             holder::check_policy(&p)
         };
-        assert!(with(vec![PrincipalRef::Owner], 1, false).unwrap_err().contains("Holder principals only"));
+        // Since §15.4 an Oidc slot at a binding provider consents too (relayed),
+        // and a rule may ask for approvers distinct from the proposer.
+        assert!(with(vec![PrincipalRef::Owner], 1, false).is_ok());
         assert!(with(vec![PrincipalRef::Manager(0)], 2, false).is_err());
         assert!(with(vec![PrincipalRef::Manager(0)], 0, false).is_err());
-        assert!(with(vec![PrincipalRef::Manager(0)], 1, true).is_err());
+        assert!(with(vec![PrincipalRef::Manager(0)], 1, true).is_ok());
         assert!(with(vec![PrincipalRef::Manager(0), PrincipalRef::Manager(0)], 1, false).is_err());
         assert!(with(vec![PrincipalRef::Manager(1)], 1, false).unwrap_err().contains("no such person slot"));
         let mut tee = ok.clone();
@@ -1415,4 +1458,7 @@ mod tombstone_tests {
         let c = v2::canonical_policy(&serde_json::to_string(&stored).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(&c.policy).unwrap(), serde_json::to_value(&stored).unwrap());
     }
+
+    #[path = "../step2a_tests.rs"]
+    mod step2a;
 }

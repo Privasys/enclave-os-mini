@@ -700,10 +700,19 @@ pub enum Principal {
     /// `privasys-platform:app:<id>:approver` role — without rewriting the policy
     /// when membership changes. See [`crate::policy::oidc_matches`].
     Oidc {
+        /// A legacy principal's issuer, which the vault never read: a policy
+        /// without `providers` means the vault's default provider. Empty (but
+        /// always written, so a stored legacy policy keeps its bytes) on a
+        /// principal that names `provider`.
+        #[serde(default)]
         issuer: String,
         sub: String,
         #[serde(default)]
         required_roles: Vec<String>,
+        /// Index into the key's `providers` (wire formats §15.2). `None`: the
+        /// vault's default provider, the legacy form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<u32>,
     },
 
     /// A remote TEE that authenticates via mutual RA-TLS.
@@ -717,6 +726,83 @@ pub enum Principal {
     /// [`Condition::Approvals`]. It never matches a caller. Allowed in the
     /// person slots (`owner`, `managers`, `auditors`).
     Holder { holder_id: String },
+
+    /// A pinned passkey or security key (wire formats §15.5): consents with a
+    /// WebAuthn assertion the vault verifies itself, checked by
+    /// [`Condition::Approvals`]. It never matches a caller. Allowed in
+    /// `managers` and `auditors`.
+    Credential(CredentialPrincipal),
+}
+
+/// A pinned credential (wire formats §15.5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialPrincipal {
+    /// The WebAuthn credential id, base64url.
+    pub credential_id: String,
+    /// The credential's COSE public key, base64url (ES256 or EdDSA).
+    pub public_key: String,
+    /// The relying party the credential is registered to (`approve.privasys.id`).
+    pub rp_id: String,
+    /// The approval page origins an assertion may come from.
+    pub origins: Vec<String>,
+    /// What the owner calls it; shown, never checked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The provider that vouched for the person at enrolment, kept as a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled_by: Option<EnrolledBy>,
+}
+
+/// Who a provider said the person was when a credential was enrolled.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnrolledBy {
+    pub provider: u32,
+    pub sub: String,
+}
+
+/// A provider a key trusts (wire formats §15.2): issuer plus audience.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEntry {
+    pub iss: String,
+    pub aud: String,
+    /// The claim that identifies the person (Entra: `oid`).
+    #[serde(default = "default_subject_claim")]
+    pub subject_claim: String,
+    /// The claim that carries roles or groups, matched verbatim.
+    #[serde(default = "default_roles_claim")]
+    pub roles_claim: String,
+    /// The key set URL; `None`: OIDC discovery from `iss`.
+    #[serde(default)]
+    pub jwks_uri: Option<String>,
+    /// Whether the provider binds the operation into its tokens (`vault_op`).
+    /// Only a binding provider's people can consent through it.
+    #[serde(default)]
+    pub binds: bool,
+    /// An attested issuer record's id (§3.5); sub-step 2c. Must be `None` here.
+    #[serde(default)]
+    pub attested: Option<String>,
+    /// `standard` or `systematic` (§3.6), for an attested provider.
+    #[serde(default = "default_verification")]
+    pub verification: String,
+    /// Whether a key approved through this provider may be copied to a phone (§10).
+    #[serde(default = "default_true")]
+    pub wallet_copy: bool,
+}
+
+fn default_subject_claim() -> String {
+    "sub".into()
+}
+fn default_roles_claim() -> String {
+    "roles".into()
+}
+fn default_verification() -> String {
+    "standard".into()
+}
+fn default_true() -> bool {
+    true
 }
 
 /// A reference into a [`PrincipalSet`].
@@ -899,6 +985,32 @@ pub struct BindingV2Request {
     /// Proofs for an `Approvals` condition (wire formats §13.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<ApprovalEntry>,
+    /// For a rules change that adds pinned credentials (wire formats §15.5):
+    /// one enrolment per credential added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enrolments: Vec<Enrolment>,
+}
+
+/// Proof that a credential being pinned is held, and optionally who a
+/// provider says its holder is (wire formats §15.5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Enrolment {
+    /// The slot the new credential takes in the new policy.
+    pub approver: PrincipalRef,
+    /// An assertion by the new credential over the enrolment text.
+    pub assertion: WebAuthnAssertion,
+    /// A fresh token from the `enrolled_by` provider, for its subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouch_token: Option<String>,
+}
+
+/// A WebAuthn assertion, each part base64url as the browser returns it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebAuthnAssertion {
+    pub authenticator_data: String,
+    pub client_data_json: String,
+    /// DER ECDSA (ES256) or raw Ed25519 (EdDSA).
+    pub signature: String,
 }
 
 /// One approver's proof (wire formats §13.3).
@@ -909,11 +1021,28 @@ pub struct ApprovalEntry {
     pub proof: ApprovalProof,
 }
 
-/// The kinds of proof. `Relayed` and `Credential` come with plan phase 3.
+/// The kinds of proof (wire formats §15.4).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ApprovalProof {
     /// A phone's signature over the binding v2 text (wire formats §6, §13.4).
     Holder(HolderProof),
+    /// A binding provider's token whose `vault_op` binds this operation, for
+    /// an `Oidc` slot whose provider has `binds: true`.
+    Relayed { token: String },
+    /// A pinned credential's WebAuthn assertion over the binding v2 text.
+    Credential(CredentialProof),
+}
+
+/// A pinned credential's approval: the binding v2 text with
+/// `approver = credential:<credential_id>`, `nonce` and `exp`, as the
+/// WebAuthn challenge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CredentialProof {
+    pub credential_id: String,
+    pub nonce: String,
+    pub exp: u64,
+    #[serde(flatten)]
+    pub assertion: WebAuthnAssertion,
 }
 
 /// A phone approval: the binding v2 text with `approver = holder_id`,
@@ -1066,6 +1195,11 @@ pub struct KeyPolicy {
     /// is refused unless it says so. Absent on every key created before v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<String>,
+    /// The providers this key trusts (wire formats §15.2), named by index from
+    /// `Principal::Oidc.provider`. Empty (and absent from the stored form) on
+    /// every key that predates them: those use the vault's default provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderEntry>,
 }
 
 // ---------------------------------------------------------------------------

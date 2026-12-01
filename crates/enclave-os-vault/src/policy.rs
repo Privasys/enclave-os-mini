@@ -172,19 +172,28 @@ pub fn resolve_caller(
     policy: &KeyPolicy,
     ctx: &RequestContext,
 ) -> Option<(PrincipalRef, CallerRole)> {
-    if let Some(claims) = ctx.oidc_claims.as_ref() {
-        if oidc_matches(&policy.principals.owner, claims) {
-            return Some((PrincipalRef::Owner, CallerRole::Owner));
+    // The bearer verified for each of the key's own providers it claims
+    // (wire formats §15.3); empty for a key without providers.
+    let at_providers = crate::providers::callers(policy, ctx.bearer.as_deref());
+    let person = |p: &Principal| -> bool {
+        match p {
+            Principal::Oidc { provider: Some(i), sub, required_roles, .. } => at_providers
+                .get(i)
+                .is_some_and(|c| subject_matches(sub, required_roles, &c.sub, |r| c.has_roles(r))),
+            _ => ctx.oidc_claims.as_ref().is_some_and(|c| oidc_matches(p, c)),
         }
-        for (i, p) in policy.principals.managers.iter().enumerate() {
-            if oidc_matches(p, claims) {
-                return Some((PrincipalRef::Manager(i as u32), CallerRole::Manager));
-            }
+    };
+    if person(&policy.principals.owner) {
+        return Some((PrincipalRef::Owner, CallerRole::Owner));
+    }
+    for (i, p) in policy.principals.managers.iter().enumerate() {
+        if person(p) {
+            return Some((PrincipalRef::Manager(i as u32), CallerRole::Manager));
         }
-        for (i, p) in policy.principals.auditors.iter().enumerate() {
-            if oidc_matches(p, claims) {
-                return Some((PrincipalRef::Auditor(i as u32), CallerRole::Auditor));
-            }
+    }
+    for (i, p) in policy.principals.auditors.iter().enumerate() {
+        if person(p) {
+            return Some((PrincipalRef::Auditor(i as u32), CallerRole::Auditor));
         }
     }
 
@@ -214,19 +223,31 @@ pub fn resolve_caller(
 /// caller, which is never the intent — it is refused.
 pub(crate) fn oidc_matches(principal: &Principal, claims: &OidcClaims) -> bool {
     match principal {
+        // A principal at the vault's default provider, the legacy form.
         Principal::Oidc {
-            issuer: _,
+            provider: None,
             sub,
             required_roles,
-        } => {
-            if sub.is_empty() {
-                return !required_roles.is_empty() && has_required_roles(claims, required_roles);
-            }
-            sub == &claims.sub && has_required_roles(claims, required_roles)
-        }
-        Principal::Tee(_) => false,
-        Principal::Holder { .. } => false,
+            ..
+        } => subject_matches(sub, required_roles, &claims.sub, |r| has_required_roles(claims, r)),
+        // A principal at one of the key's own providers never matches the
+        // default provider's claims, whatever its subject string.
+        Principal::Oidc { provider: Some(_), .. } => false,
+        Principal::Tee(_) | Principal::Holder { .. } | Principal::Credential(_) => false,
     }
+}
+
+/// The subject-bound or role-only match, for any provider.
+pub(crate) fn subject_matches(
+    sub: &str,
+    required_roles: &[String],
+    caller_sub: &str,
+    has_roles: impl Fn(&[String]) -> bool,
+) -> bool {
+    if sub.is_empty() {
+        return !required_roles.is_empty() && has_roles(required_roles);
+    }
+    sub == caller_sub && has_roles(required_roles)
 }
 
 /// True iff every name in `required_roles` is present in the verified
@@ -482,9 +503,20 @@ fn evaluate_conditions(
                 }
             }
             Condition::Approvals {
-                from, min_distinct, ..
+                from,
+                min_distinct,
+                distinct_from_proposer,
             } => {
-                crate::holder::check_approvals(policy, from, *min_distinct, handle, op_binding, now()?)?;
+                crate::approvals::check_approvals(
+                    policy,
+                    from,
+                    *min_distinct,
+                    *distinct_from_proposer,
+                    handle,
+                    op_binding,
+                    ctx,
+                    now()?,
+                )?;
             }
         }
     }
@@ -664,8 +696,8 @@ pub fn evaluate_policy_update(
         && changed.iter().all(|f| matches!(f, PolicyField::Managers | PolicyField::Operations))
         && !m.immutable.contains(&PolicyField::Managers)
         && !m.immutable.contains(&PolicyField::Operations)
-        && (crate::v2::holder_addition(old, new).is_ok()
-            || crate::v2::holder_removal(old, new).is_ok())
+        && (crate::v2::approver_addition(old, new).is_ok()
+            || crate::v2::approver_removal(old, new).is_ok())
     {
         changed.clear();
     }
@@ -841,6 +873,19 @@ fn diff_policy_fields(old: &KeyPolicy, new: &KeyPolicy) -> Vec<crate::types::Pol
     if !mutability_eq(&old.mutability, &new.mutability) {
         out.push(F::Mutability);
     }
+    // Providers decide who every provider principal is (wire formats §15.2).
+    // Appending one changes no existing principal's meaning: it counts as a
+    // change of the managers, whose slots are where new people go. Any other
+    // change (an entry edited, removed or reordered) can change who the owner
+    // is, so it counts as a change of the owner, frozen by default.
+    if old.providers != new.providers {
+        let appended = new.providers.len() > old.providers.len()
+            && new.providers[..old.providers.len()] == old.providers[..];
+        let f = if appended { F::Managers } else { F::Owner };
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
     out
 }
 
@@ -882,6 +927,7 @@ mod oidc_match_tests {
             issuer: "https://privasys.id".into(),
             sub: sub.into(),
             required_roles: roles.iter().map(|s| s.to_string()).collect(),
+            provider: None,
         }
     }
 
@@ -1264,6 +1310,7 @@ mod auto_migrate_tests {
                     issuer: "https://privasys.id".into(),
                     sub: "owner".into(),
                     required_roles: vec![],
+                    provider: None,
                 },
                 managers: vec![],
                 auditors: vec![],
@@ -1276,6 +1323,7 @@ mod auto_migrate_tests {
                 auto_migrate_to_next_attestation_profile: auto,
             },
             approval: None,
+            providers: Vec::new(),
         }
     }
 

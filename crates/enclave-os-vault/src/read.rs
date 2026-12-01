@@ -83,37 +83,58 @@ pub(crate) fn handle_get_info(handle: &str, ctx: &RequestContext) -> VaultRespon
 }
 
 pub(crate) fn handle_list(ctx: &RequestContext) -> VaultResponse {
-    let claims = match ctx.oidc_claims.as_ref() {
-        Some(c) => c,
-        None => return VaultResponse::Error("OIDC authentication required to list keys".into()),
-    };
-    let owner_sub = &claims.sub;
+    // The lists to read: the default provider's subject, as before, and for a
+    // bearer of another issuer, each provider (issuer plus audience) it claims
+    // (wire formats §15.3). A provider list holds every key owned at that
+    // provider on this vault, so each of its keys is shown only if the bearer
+    // verifies as that key's owner. Limit: the cost grows with the number of
+    // keys owned at one provider on this vault.
+    let mut lists: Vec<(String, bool)> = Vec::new();
+    if let Some(c) = ctx.oidc_claims.as_ref() {
+        lists.push((c.sub.clone(), false));
+    }
+    if let Some((iss, auds)) = ctx.bearer.as_deref().and_then(crate::providers::unverified_iss_aud) {
+        for aud in auds.iter().take(8) {
+            lists.push((crate::provider_index_id(&iss, aud), true));
+        }
+    }
+    if lists.is_empty() {
+        return VaultResponse::Error("OIDC authentication required to list keys".into());
+    }
 
     let kv = match kv() {
         Ok(k) => k,
         Err(e) => return e,
     };
-    let store = match kv.lock() {
+    let mut store = match kv.lock() {
         Ok(s) => s,
         Err(_) => return VaultResponse::Error("kv store lock poisoned".into()),
     };
-    let handles: Vec<String> = match store.get(&owner_index_key(owner_sub)) {
-        Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_default(),
-        Ok(None) => Vec::new(),
-        Err(e) => return VaultResponse::Error(format!("kv index read: {e}")),
-    };
-
-    let mut keys = Vec::new();
-    let mut store = store;
+    let mut keys: Vec<KeyListEntry> = Vec::new();
     let now = now_secs();
-    for handle in &handles {
-        // Live keys only: a lookup also finishes a cut-short deletion.
-        if let Ok(tomb::Lookup::Live(record)) = tomb::lookup(&mut store, handle, now) {
-            keys.push(KeyListEntry {
-                handle: record.handle,
-                key_type: record.key_type,
-                expires_at: record.expires_at,
-            });
+    for (id, at_provider) in lists {
+        let handles: Vec<String> = match store.get(&owner_index_key(&id)) {
+            Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_default(),
+            Ok(None) => Vec::new(),
+            Err(e) => return VaultResponse::Error(format!("kv index read: {e}")),
+        };
+        for handle in &handles {
+            // Live keys only: a lookup also finishes a cut-short deletion.
+            if let Ok(tomb::Lookup::Live(record)) = tomb::lookup(&mut store, handle, now) {
+                if at_provider
+                    && !matches!(resolve_caller(&record.policy, ctx), Some((_, CallerRole::Owner)))
+                {
+                    continue;
+                }
+                if keys.iter().any(|k| k.handle == record.handle) {
+                    continue;
+                }
+                keys.push(KeyListEntry {
+                    handle: record.handle,
+                    key_type: record.key_type,
+                    expires_at: record.expires_at,
+                });
+            }
         }
     }
     VaultResponse::KeyList { keys }

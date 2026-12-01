@@ -22,6 +22,7 @@ fn owner_policy(sub: &str, ops: Vec<Operation>) -> KeyPolicy {
                 issuer: "https://privasys.id".into(),
                 sub: sub.into(),
                 required_roles: Vec::new(),
+                provider: None,
             },
             managers: Vec::new(),
             auditors: Vec::new(),
@@ -35,6 +36,7 @@ fn owner_policy(sub: &str, ops: Vec<Operation>) -> KeyPolicy {
         mutability: Default::default(),
         lifecycle: Default::default(),
         approval: None,
+        providers: Vec::new(),
     }
 }
 
@@ -45,6 +47,7 @@ fn ctx_with_amr(sub: &str, amr: &[&str]) -> RequestContext {
         attestation: "none".into(),
         fido2_user: None,
         app_name: None,
+        bearer: None,
         oidc_claims: Some(OidcClaims {
             sub: sub.to_string(),
             roles: Vec::new(),

@@ -646,7 +646,7 @@ pub(crate) fn abort_pending(
                 .into(),
         );
     }
-    let owner = crate::owner_oidc_sub(&record.policy.principals.owner);
+    let owner = crate::owner_index_id(&record.policy);
     audit_and_save(
         &mut record,
         "AbortPendingKey",
@@ -1163,6 +1163,7 @@ mod tests {
             }),
             fido2_user: None,
             app_name: None,
+            bearer: None,
         }
     }
 
