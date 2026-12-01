@@ -56,6 +56,11 @@ const EINPROGRESS: i32 = -1;
 /// listener never wedges with `EMFILE`.
 const MAX_CONNS: usize = 800;
 
+/// Most accepted connections one source address may hold (security sweep
+/// 2026-12-01): half the total, so one source can never take every slot, and
+/// a gateway that carries many users still keeps plenty of room.
+const MAX_CONNS_PER_SOURCE: usize = MAX_CONNS / 2;
+
 /// Per-connection idle timeout. Any tracked connection that has not
 /// produced read/write activity for this long is force-closed and the
 /// enclave is notified. Catches half-dead peers (NAT timeouts, suspended
@@ -90,6 +95,8 @@ struct ConnState {
     opened: Instant,
     /// Quiet-period timeout the enclave asked for (see `TcpConnect`).
     timeout: Option<Duration>,
+    /// Source address of an accepted connection; `None` for an outbound one.
+    source: Option<std::net::IpAddr>,
 }
 
 /// An enclave-requested outbound connection whose non-blocking connect
@@ -299,6 +306,15 @@ impl TcpProxy {
                 drop(stream);
                 continue;
             }
+            let ip = addr.ip();
+            if self.connections.values().filter(|c| c.source == Some(ip)).count() >= MAX_CONNS_PER_SOURCE {
+                warn!(
+                    "Per-source cap reached ({}), dropping new connection from {}",
+                    MAX_CONNS_PER_SOURCE, addr
+                );
+                drop(stream);
+                continue;
+            }
 
             let conn_id = if is_peer {
                 let id = self.next_peer_conn_id;
@@ -350,6 +366,7 @@ impl TcpProxy {
                     last_activity: Instant::now(),
                     opened: Instant::now(),
                     timeout: None,
+                    source: Some(addr.ip()),
                 },
             );
             accepted = true;
@@ -570,6 +587,7 @@ impl TcpProxy {
                     last_activity: Instant::now(),
                     opened: pending.started,
                     timeout: pending.timeout,
+                    source: None,
                 },
             );
             self.data_tx.send(&channel::encode_tcp_connected(conn_id));
