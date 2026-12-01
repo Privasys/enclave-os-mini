@@ -18,6 +18,8 @@ pub mod audit;
 pub mod crypto;
 pub mod grant;
 pub mod holder;
+#[cfg(test)]
+mod holder_vectors;
 pub mod policy;
 pub mod quote;
 pub mod signing;
