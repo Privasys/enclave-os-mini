@@ -1085,12 +1085,14 @@ fn handle_http_request(
 
         // ── Shutdown (manager) ──────────────────────────────────────
         (HttpMethod::Post, "/shutdown") => {
-            if let Some(ref oidc_config) = crate::oidc_config() {
-                let _ = oidc_config;
-                match verify_auth_header(http_req) {
-                    Some(claims) if claims.has_manager() => {}
-                    _ => return HttpHandleResult::err(403, "manager role required"),
-                }
+            // Refused, not open, when no OIDC is configured (security sweep
+            // 2026-12-01): without a role check anyone could stop the enclave.
+            if crate::oidc_config().is_none() {
+                return HttpHandleResult::err(403, "manager role required (no OIDC configured)");
+            }
+            match verify_auth_header(http_req) {
+                Some(claims) if claims.has_manager() => {}
+                _ => return HttpHandleResult::err(403, "manager role required"),
             }
             HttpHandleResult::shutdown()
         }
@@ -1427,14 +1429,15 @@ fn handle_set_attestation_servers(
     http_req: &enclave_os_common::protocol::HttpRequest,
     _base_ctx: &enclave_os_common::modules::RequestContext,
 ) -> HttpHandleResult {
-    // Require Manager role when OIDC is configured.
+    // Manager role; refused, not open, when no OIDC is configured (security
+    // sweep 2026-12-01): the servers set here decide which quotes pass.
     let raw_auth_token = http_req.authorization.clone();
-    if let Some(ref oidc_config) = crate::oidc_config() {
-        let _ = oidc_config;
-        match verify_auth_header(http_req) {
-            Some(claims) if claims.has_manager() => {}
-            _ => return HttpHandleResult::err(403, "manager role required"),
-        }
+    if crate::oidc_config().is_none() {
+        return HttpHandleResult::err(403, "manager role required (no OIDC configured)");
+    }
+    match verify_auth_header(http_req) {
+        Some(claims) if claims.has_manager() => {}
+        _ => return HttpHandleResult::err(403, "manager role required"),
     }
 
     // Parse request body

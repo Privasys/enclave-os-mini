@@ -177,13 +177,16 @@ impl WasmEngine {
     ///
     /// # Safety
     ///
-    /// The caller must ensure the bytes originate from a trusted source
-    /// (the enclave build pipeline) and have not been tampered with.
-    /// Wasmtime validates the header and will reject corrupt data, but
-    /// loading arbitrary native code is inherently unsafe.
+    /// The bytes are native code: they run with the enclave's full access,
+    /// and the WASM sandbox holds only if wasmtime's compiler produced them
+    /// from a `.wasm`. Wasmtime validates the header and rejects corrupt
+    /// data, but it cannot tell hand-made code from a compile.
     pub fn deserialize(&self, precompiled_bytes: &[u8]) -> Result<Component, String> {
-        // SAFETY: pre-compiled bytes come from the trusted build pipeline.
-        // The enclave verifies the code hash before loading.
+        // SAFETY: only a manager-role caller loads code (lib.rs), and the
+        // control plane deploys only `.cwasm` files the reproducible builder
+        // compiled from a `.wasm` (decision of 2026-12-01: the control plane
+        // is trusted for this). The enclave does NOT check the bytes' origin
+        // itself; it only records their hash, which it attests.
         unsafe {
             Component::deserialize(&self.engine, precompiled_bytes)
                 .map_err(|e| format!("WASM deserialization failed: {:#}", e))

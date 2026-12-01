@@ -1764,7 +1764,9 @@ impl EnclaveModule for WasmModule {
                     .unwrap_or_default();
                     return Some(Response::Data(err));
                 }
-            } else if enclave_os_common::oidc::is_oidc_configured() {
+            } else {
+                // No claims: refused whether or not OIDC is configured (security
+                // sweep 2026-12-01). Loading code into the enclave is never open.
                 let err = serde_json::to_vec(&WasmManagementResult::Error {
                     message: String::from("OIDC authentication required (manager role)"),
                 })
@@ -1780,7 +1782,7 @@ impl EnclaveModule for WasmModule {
                     .unwrap_or_default();
                     return Some(Response::Data(err));
                 }
-            } else if enclave_os_common::oidc::is_oidc_configured() {
+            } else {
                 let err = serde_json::to_vec(&WasmManagementResult::Error {
                     message: String::from("OIDC authentication required (monitoring role)"),
                 })
