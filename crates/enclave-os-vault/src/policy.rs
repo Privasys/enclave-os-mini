@@ -831,7 +831,8 @@ fn same_tcb(a: &AttestationProfile, b: &AttestationProfile) -> bool {
 /// accepted builds. The promote binding covers measurements, OIDs and
 /// platforms only, so an approver could not see a change of server; changing
 /// them is a rules change (`UpdatePolicy`, which binds the whole policy). A
-/// key with no accepted build yet has nothing to keep.
+/// key with no accepted build yet has nothing to keep, so its first build is
+/// a rules change too: staging onto it is refused.
 pub(crate) fn keeps_key_trust(staged: &AttestationProfile, policy: &KeyPolicy) -> Result<(), String> {
     let mut accepted = policy
         .principals
@@ -843,7 +844,7 @@ pub(crate) fn keeps_key_trust(staged: &AttestationProfile, policy: &KeyPolicy) -
         })
         .peekable();
     if accepted.peek().is_none() {
-        return Ok(());
+        return Err("the key has no accepted build yet: add its first build with a rules change (UpdatePolicy), which binds its attestation servers and TCB rules".into());
     }
     if accepted.any(|t| {
         same_elements(&staged.attestation_servers, &t.attestation_servers) && same_tcb(staged, t)
@@ -1364,8 +1365,8 @@ mod auto_migrate_tests {
     #[test]
     fn a_staged_build_keeps_the_keys_attestation_trust() {
         let mut policy = policy_with_auto(false);
-        // No accepted build yet: nothing to keep.
-        assert!(keeps_key_trust(&profile("bbbb", "c", "a"), &policy).is_ok());
+        // No accepted build yet: the first one is a rules change, never a stage.
+        assert!(keeps_key_trust(&profile("bbbb", "c", "a"), &policy).is_err());
         policy.principals.tees.push(Principal::Tee(profile("aaaa", "c", "a")));
         // A new measurement under the same server and TCB rules is fine.
         assert!(keeps_key_trust(&profile("bbbb", "c2", "a"), &policy).is_ok());
