@@ -791,13 +791,8 @@ pub(crate) fn runtime_only_delta(staged: &AttestationProfile, active: &Attestati
     // A migration must not smuggle a TCB-policy change past the owner: the
     // acceptable-TCB set has to be the same policy on both sides (None==None,
     // or Some sets equal as unordered element sets).
-    match (
-        &staged.acceptable_tcb_statuses,
-        &active.acceptable_tcb_statuses,
-    ) {
-        (None, None) => {}
-        (Some(a), Some(b)) if same_elements(a, b) => {}
-        _ => return false,
+    if !same_tcb(staged, active) {
+        return false;
     }
     let family = |ms: &[Measurement]| -> Option<bool> {
         // Some(true) = all SGX, Some(false) = all TDX, None = empty or mixed.
@@ -819,6 +814,43 @@ pub(crate) fn runtime_only_delta(staged: &AttestationProfile, active: &Attestati
         return false;
     }
     staged.measurements != active.measurements
+}
+
+/// The same TCB acceptance policy on both profiles: none on either, or the
+/// same set of statuses.
+fn same_tcb(a: &AttestationProfile, b: &AttestationProfile) -> bool {
+    match (&a.acceptable_tcb_statuses, &b.acceptable_tcb_statuses) {
+        (None, None) => true,
+        (Some(x), Some(y)) => same_elements(x, y),
+        _ => false,
+    }
+}
+
+/// A staged build must keep who vouches for the key's enclaves: the
+/// attestation servers and the TCB acceptance policy of one of the key's
+/// accepted builds. The promote binding covers measurements, OIDs and
+/// platforms only, so an approver could not see a change of server; changing
+/// them is a rules change (`UpdatePolicy`, which binds the whole policy). A
+/// key with no accepted build yet has nothing to keep.
+pub(crate) fn keeps_key_trust(staged: &AttestationProfile, policy: &KeyPolicy) -> Result<(), String> {
+    let mut accepted = policy
+        .principals
+        .tees
+        .iter()
+        .filter_map(|p| match p {
+            Principal::Tee(t) => Some(t),
+            _ => None,
+        })
+        .peekable();
+    if accepted.peek().is_none() {
+        return Ok(());
+    }
+    if accepted.any(|t| {
+        same_elements(&staged.attestation_servers, &t.attestation_servers) && same_tcb(staged, t)
+    }) {
+        return Ok(());
+    }
+    Err("the staged build names other attestation servers or TCB rules than the key's accepted builds: change those with a rules change (UpdatePolicy), not a promote".into())
 }
 
 /// Unordered, duplicate-insensitive equality for small profile field vecs.
@@ -1325,6 +1357,37 @@ mod auto_migrate_tests {
             approval: None,
             providers: Vec::new(),
         }
+    }
+
+    // Security 2026-12-02: a promote must not switch the attestation server or
+    // the TCB rules unseen, since the promote binding does not cover them.
+    #[test]
+    fn a_staged_build_keeps_the_keys_attestation_trust() {
+        let mut policy = policy_with_auto(false);
+        // No accepted build yet: nothing to keep.
+        assert!(keeps_key_trust(&profile("bbbb", "c", "a"), &policy).is_ok());
+        policy.principals.tees.push(Principal::Tee(profile("aaaa", "c", "a")));
+        // A new measurement under the same server and TCB rules is fine.
+        assert!(keeps_key_trust(&profile("bbbb", "c2", "a"), &policy).is_ok());
+        // Another server, an extra server, or a pinned SPKI: refused.
+        let mut other = profile("bbbb", "c", "a");
+        other.attestation_servers[0].url = "https://attacker.example/verify".into();
+        assert!(keeps_key_trust(&other, &policy).is_err());
+        let mut extra = profile("bbbb", "c", "a");
+        extra.attestation_servers.push(AttestationServer { url: "https://attacker.example/verify".into(), pinned_spki_sha256_hex: None });
+        assert!(keeps_key_trust(&extra, &policy).is_err());
+        let mut pinned = profile("bbbb", "c", "a");
+        pinned.attestation_servers[0].pinned_spki_sha256_hex = Some("00".repeat(32));
+        assert!(keeps_key_trust(&pinned, &policy).is_err());
+        // A TCB rule added or dropped: refused.
+        let mut tcb = profile("bbbb", "c", "a");
+        tcb.acceptable_tcb_statuses = Some(vec![]);
+        assert!(keeps_key_trust(&tcb, &policy).is_err());
+        // With two accepted builds, matching either one is enough.
+        let mut armed = profile("cccc", "c", "a");
+        armed.acceptable_tcb_statuses = Some(vec![]);
+        policy.principals.tees.push(Principal::Tee(armed));
+        assert!(keeps_key_trust(&tcb, &policy).is_ok());
     }
 
     #[test]

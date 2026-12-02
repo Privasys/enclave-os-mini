@@ -114,6 +114,10 @@ pub(crate) fn handle_stage_pending(
         return VaultResponse::Error(e);
     }
     normalise_profile(&mut profile);
+    if let Err(e) = crate::policy::keeps_key_trust(&profile, &record.policy) {
+        let _ = audit_denial(ctx, &mut record, "StagePendingProfile", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
 
     // Idempotent re-stage of an already-accepted profile: nothing pending,
     // nothing to promote. Platform sweeps re-stage on every roll; this must
@@ -321,6 +325,11 @@ pub(crate) fn handle_promote_pending(
             .into_iter()
             .find(|oid| !promoted.iter().any(|r| &r.oid == oid))
     };
+    // Profiles staged before the stage-time check are refused here too.
+    if let Err(e) = crate::policy::keeps_key_trust(&record.pending_profiles[pos].profile, &record.policy) {
+        let _ = audit_denial(ctx, &mut record, "PromotePendingProfile", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
     if let Some(missing) = missing_oid {
         let msg = format!(
             "pending profile is missing required OID {}: required_oids are append/strengthen-only",
