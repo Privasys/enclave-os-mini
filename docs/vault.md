@@ -89,7 +89,7 @@ Any caller that is not a principal of a key gets the same answer, `caller is not
 
 ### 2.3 Owner approvals
 
-Owner approvals from a wallet are passkey step-ups, carried in the bearer itself (section 5); they need no RPC of their own. A key can also ask for several distinct approvers through an `Approvals` condition, including holders whose devices are listed in a holder record (wire formats §7 and §13), and can pin its attestation profile to named hardware platforms (wire formats §14). Providers on a key and pinned security keys (wire formats §15) are available on the development platform.
+Owner approvals from a wallet are passkey step-ups, carried in the bearer itself (section 5); they need no RPC of their own. A key can also ask for several distinct approvers through an `Approvals` condition, including holders whose devices are listed in a holder record (wire formats §7 and §13), and can pin its attestation profile to named hardware platforms (wire formats §14). A key can also name its own identity providers, and pinned security keys as approvers (wire formats §15).
 
 ### 2.4 Audit
 
