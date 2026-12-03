@@ -296,6 +296,11 @@ pub fn finalize_and_run(_config: &EnclaveConfig, sealed_cfg: &SealedConfig) -> i
     }
     enclave_log_info!("Sealed config persisted to disk");
 
+    // The session relay receives only a domain-separated derivative.
+    crate::sessionrelay::install_identity_root(crate::session_identity::identity_root(
+        &sealed_cfg.master_key(),
+    ));
+
     // ── Config Merkle tree ─────────────────────────────────────────
     // Core leaves + module-contributed leaves → auditable root hash.
     let merkle_root = {

@@ -337,6 +337,10 @@ pub struct HttpRequest {
     /// no attestation. Set by the server from the connection, never from a
     /// header; it gets the same rules as the gateway-terminated leg.
     pub direct: bool,
+    /// Name of the app whose sealed session carried this request. Set by the
+    /// session relay after the request opened, never from a header; a route
+    /// that names no app is served by this one.
+    pub session_app: Option<String>,
 }
 
 /// Errors that can occur while parsing an HTTP request.
@@ -497,6 +501,7 @@ pub fn parse_http_request(buf: &[u8]) -> Result<(HttpRequest, usize), HttpParseE
             connection_close,
             edge_terminated,
             direct: false,
+            session_app: None,
         },
         total,
     ))

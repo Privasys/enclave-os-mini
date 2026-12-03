@@ -67,6 +67,7 @@ pub mod relay_limits;
 pub mod rpc_client;
 pub mod sealed_config;
 pub mod sealed_envelope;
+pub mod session_identity;
 pub mod sessionrelay;
 pub mod sni_limits;
 pub mod trustedtime;

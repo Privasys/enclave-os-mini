@@ -1186,8 +1186,17 @@ fn handle_http_request_with_session(
     };
     let method_str = http_method_str(&http_req.method);
 
+    // The session belongs to the app it was bootstrapped for: the host is the
+    // gateway's, outside the seal, and must still name that app. A host that
+    // names none is answered as an unknown session.
+    let unknown = crate::sessionrelay::SessionError::UnknownSession;
+    let Some((app, _)) = session_app(http_req) else {
+        return HttpHandleResult::err(unknown.http_status(), unknown.as_str());
+    };
+
     let plaintext = match crate::sessionrelay::open_request(
         session_id,
+        &app,
         method_str,
         &http_req.path,
         &http_req.body,
@@ -1204,7 +1213,12 @@ fn handle_http_request_with_session(
     // Inner dispatch must NOT see the PrivasysSession token as auth.
     inner.privasys_session = None;
 
-    let inner_result = handle_http_request(&inner, base_ctx);
+    let inner_result = if crate::session_identity::path_in_app(&inner.path, &app.name) {
+        inner.session_app = Some(app.name);
+        handle_http_request(&inner, base_ctx)
+    } else {
+        HttpHandleResult::err(403, "not a route of this session's app")
+    };
 
     // Seal response body using the SAME (method, path) AD as the request.
     let sealed = match crate::sessionrelay::seal_response(
@@ -1225,6 +1239,45 @@ fn handle_http_request_with_session(
         content_type: Some(crate::sessionrelay::SEALED_CONTENT_TYPE.to_string()),
         extra_headers: Vec::new(),
     }
+}
+
+/// The loaded app a request's `Host` names, with its workload digest: its
+/// registered hostname or a direct alias of it, as [`fido2_app_for_host`]
+/// finds it. `None` when the host names no loaded app.
+#[cfg(feature = "wasm")]
+fn session_app(
+    http_req: &enclave_os_common::protocol::HttpRequest,
+) -> Option<(crate::session_identity::SessionApp, Option<[u8; 32]>)> {
+    use enclave_os_common::oids::{APP_CODE_HASH_OID, APP_ID_OID, APP_KEY_SOURCE_OID};
+
+    let host = crate::sni_limits::normalize_host_header(http_req.host.as_deref()?);
+    let canonical = cert_store::cert_store().canonical_hostname(&host)?;
+    let name = enclave_os_wasm::global()?.app_for_hostname(&canonical)?;
+    // The values in the app's certificate, which are what the wallet reads.
+    let cert = cert_store::cert_store().resolve(&canonical)?;
+    let value = |oid: &[u64]| {
+        cert.oid_extensions
+            .iter()
+            .find(|(o, _)| *o == oid)
+            .map(|(_, v)| v.as_slice())
+    };
+    let code_hash: [u8; 32] = value(APP_CODE_HASH_OID)?.try_into().ok()?;
+    let app_id = match value(APP_ID_OID) {
+        Some(id) => Some(id.try_into().ok()?),
+        None => None,
+    };
+    let key_source = core::str::from_utf8(value(APP_KEY_SOURCE_OID).unwrap_or_default()).ok()?;
+    let digest = crate::session_identity::workload_digest(&cert.merkle_root, &code_hash, key_source);
+    Some((crate::session_identity::SessionApp { name, app_id, code_hash }, digest))
+}
+
+/// Without the WASM runtime no host names an app, so there are no sealed
+/// sessions.
+#[cfg(not(feature = "wasm"))]
+fn session_app(
+    _http_req: &enclave_os_common::protocol::HttpRequest,
+) -> Option<(crate::session_identity::SessionApp, Option<[u8; 32]>)> {
+    None
 }
 
 /// The app name in `/api/v1/apps/<name><suffix>`, the direct-domain routes.
@@ -1266,7 +1319,11 @@ fn http_method_str(m: &enclave_os_common::protocol::HttpMethod) -> &'static str 
 
 /// `POST /__privasys/session-bootstrap` — returns
 /// `{"session_id":"...","enc_pub":"<base64url>","expires_at":<u64>,
-///   "sub":"..."}` (`sub` only when an EncAuth voucher was accepted).
+///   "sub":"...","encauth_reject":"..."}` (`sub` only when an EncAuth voucher
+/// was accepted, `encauth_reject` only when one was refused).
+///
+/// The session is for the app the `Host` names, under that app's identity key;
+/// a host that names no loaded app is answered 404.
 ///
 /// Request body: `{"sdk_pub":"<base64url SEC1 uncompressed P-256>",
 /// "encauth": { ... }}` (`encauth` optional — silent rebind, crypto-
@@ -1293,11 +1350,19 @@ fn handle_session_bootstrap(
         Err(_) => return HttpHandleResult::err(503, "no trusted time"),
     };
 
+    let Some((app, workload_digest)) = session_app(http_req) else {
+        return HttpHandleResult::err(404, "unknown host");
+    };
+    let identity = match crate::sessionrelay::identity_for(&app) {
+        Ok(i) => i,
+        Err(e) => return HttpHandleResult::err(e.http_status(), e.as_str()),
+    };
+
     // Optional silent rebind. On verify failure we fall through to the
     // legacy anonymous bootstrap with a diagnostic header (mirroring
     // the Go middleware) so the SDK knows to trigger a wallet ceremony.
     let mut sub: Option<String> = None;
-    let mut reject: Option<String> = None;
+    let mut reject: Option<&'static str> = None;
     if let Some(env) = req.encauth.as_ref() {
         // Rate-limit voucher-backed attempts per sid BEFORE the
         // signature checks (failed attempts are the abuse vector; a
@@ -1308,40 +1373,40 @@ fn handle_session_bootstrap(
                     .with_header(crate::encauth::ENCAUTH_REJECT_HEADER, "rate-limited");
             }
         }
-        match verify_encauth_request(env, now) {
+        match verify_encauth_request(env, &identity.pub_sec1, workload_digest.as_ref(), now) {
             Ok(payload) => sub = Some(payload.sub),
-            Err(e) => reject = Some(e.to_string()),
+            Err(e) => reject = Some(e),
         }
     }
 
-    let bs = match crate::sessionrelay::bootstrap(&sdk_pub, now) {
+    let bs = match crate::sessionrelay::bootstrap(&sdk_pub, &app, &identity, now) {
         Ok(b) => b,
         Err(e) => return HttpHandleResult::err(e.http_status(), e.as_str()),
     };
-    let body = match &sub {
-        Some(s) => format!(
-            "{{\"session_id\":\"{}\",\"enc_pub\":\"{}\",\"expires_at\":{},\"sub\":{}}}",
-            bs.session_id,
-            crate::sessionrelay::b64url_encode(&bs.enc_pub),
-            bs.expires_at,
-            serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
-        ),
-        None => format!(
-            "{{\"session_id\":\"{}\",\"enc_pub\":\"{}\",\"expires_at\":{}}}",
-            bs.session_id,
-            crate::sessionrelay::b64url_encode(&bs.enc_pub),
-            bs.expires_at,
-        ),
-    };
-    let mut result = HttpHandleResult::ok(body.into_bytes());
-    if let Some(reason) = reject {
-        result = result.with_header(crate::encauth::ENCAUTH_REJECT_HEADER, &reason);
+    let mut body = serde_json::json!({
+        "session_id": bs.session_id,
+        "enc_pub": crate::sessionrelay::b64url_encode(&bs.enc_pub),
+        "expires_at": bs.expires_at,
+    });
+    if let Some(s) = sub {
+        body["sub"] = s.into();
+    }
+    // The stable reason is in the body too: the gateway's CORS may hide the
+    // headers from the page.
+    if let Some(err) = reject {
+        body["encauth_reject"] = crate::encauth::reject_reason(err).into();
+    }
+    let mut result = HttpHandleResult::ok(body.to_string().into_bytes());
+    if let Some(err) = reject {
+        result = result
+            .with_header(crate::encauth::ENCAUTH_REJECT_HEADER, err)
+            .with_header(crate::encauth::REASON_HEADER, crate::encauth::reject_reason(err));
     }
     result
 }
 
-/// Verify an EncAuth voucher against the IdP's JWKS and this enclave's
-/// identity key.
+/// Verify an EncAuth voucher against the IdP's JWKS and the identity key and
+/// workload digest of the app the bootstrap is for.
 ///
 /// The trusted IdP keys come over egress HTTPS (WebPKI roots) from the
 /// issuer pinned in the measured OIDC config — the same trust path JWT
@@ -1351,6 +1416,8 @@ fn handle_session_bootstrap(
 /// voucher would mint an authenticated session.
 fn verify_encauth_request(
     env: &crate::encauth::EncAuthEnvelope,
+    enc_pub: &[u8; 65],
+    workload_digest: Option<&[u8; 32]>,
     now: u64,
 ) -> Result<crate::encauth::EncAuthPayload, &'static str> {
     #[cfg(feature = "wasm")]
@@ -1361,13 +1428,11 @@ fn verify_encauth_request(
             &config.jwks_uri,
         )
         .map_err(|_| "idp jwks unavailable")?;
-        let enc_pub = crate::sessionrelay::identity_pub_sec1()
-            .map_err(|_| "identity key unavailable")?;
-        crate::encauth::verify_encauth(env, &keys, &enc_pub, None, now)
+        crate::encauth::verify_encauth(env, &keys, enc_pub, workload_digest, None, now)
     }
     #[cfg(not(feature = "wasm"))]
     {
-        let _ = (env, now);
+        let _ = (env, enc_pub, workload_digest, now);
         Err("no trusted idp key source (egress disabled)")
     }
 }
@@ -1891,13 +1956,17 @@ fn fido2_app_for_host(http_req: &enclave_os_common::protocol::HttpRequest) -> Op
     }
 }
 
-/// Derive the target app name from the request's Host header: the platform
+/// The target app of a route that names none: the app of the sealed session
+/// that carried the request, else the one the Host header names. The platform
 /// gateway routes `<app>.apps-<env>.privasys.org` to this enclave, so the
 /// first DNS label is the app. Returns "" when there is no usable Host
 /// (e.g. a bare-IP or localhost probe), which makes `resolve_app` fall back
 /// to the single-loaded-app behaviour — so single-app enclaves keep working
 /// with no Host, while multi-app enclaves disambiguate correctly.
 fn app_from_host(http_req: &enclave_os_common::protocol::HttpRequest) -> String {
+    if let Some(app) = &http_req.session_app {
+        return app.clone();
+    }
     match &http_req.host {
         Some(h) => {
             let label = h.split('.').next().unwrap_or("");

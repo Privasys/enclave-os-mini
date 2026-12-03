@@ -18,13 +18,15 @@
 use alloc::collections::BTreeMap;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::string::String;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::vec::Vec;
 
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::hmac;
 use ring::rand::SystemRandom;
-use sgx_crypto::ecc::EcKeyPair;
+use sgx_crypto::ecc::{EcKeyPair, EcPrivateKey};
+
+use crate::session_identity::{self, SessionApp};
 
 extern crate alloc;
 
@@ -82,6 +84,8 @@ impl SessionError {
 
 #[derive(Debug)]
 struct SessionEntry {
+    /// The app the session was bootstrapped for; every request must be for it.
+    app: SessionApp,
     aead_key: [u8; 32],
     c2s_prefix: [u8; 4],
     s2c_prefix: [u8; 4],
@@ -97,29 +101,54 @@ static LAST_SWEEP: AtomicU64 = AtomicU64::new(0);
 /// Last sweep forced by a full table (see `relay_limits::make_room`).
 static LAST_FULL_SWEEP: AtomicU64 = AtomicU64::new(0);
 
-/// Long-lived enclave identity key (crypto-contract §8): generated on
-/// first use via `sgx_tcrypto` (Intel IPP) and reused for the ECDH of
-/// every bootstrap for the life of the enclave process. EncAuth
-/// vouchers pin its public half (`enc_pub`); an enclave restart
-/// regenerates it, invalidating outstanding vouchers by design.
-static IDENTITY_KEY: Mutex<Option<EcKeyPair>> = Mutex::new(None);
+/// Root of the identity keys of apps with an app id, from the MRENCLAVE-sealed
+/// master key ([`session_identity::identity_root`]).
+static SEALED_ROOT: OnceLock<[u8; 32]> = OnceLock::new();
+/// Root of the identity keys of apps without one: random, for the life of the
+/// enclave process.
+static PROCESS_ROOT: OnceLock<[u8; 32]> = OnceLock::new();
 
-fn identity_keypair() -> Result<EcKeyPair, SessionError> {
-    let mut guard = IDENTITY_KEY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(kp) = guard.as_ref() {
-        return Ok(*kp);
-    }
-    let kp = EcKeyPair::create().map_err(|_| SessionError::Crypto)?;
-    *guard = Some(kp);
-    Ok(kp)
+/// Install the sealed root. Called once during enclave initialisation.
+pub fn install_identity_root(root: [u8; 32]) {
+    let _ = SEALED_ROOT.set(root);
 }
 
-/// SEC1 uncompressed (65 B, big-endian) form of the enclave identity
-/// public key. Used by the EncAuth verifier for the `enc_pub`
-/// byte-equality check.
-pub fn identity_pub_sec1() -> Result<[u8; 65], SessionError> {
-    let kp = identity_keypair()?;
-    Ok(crate::encauth::ec256_pubkey_to_sec1(&kp.public_key().public_key()))
+fn process_root() -> Result<[u8; 32], SessionError> {
+    use ring::rand::SecureRandom;
+    if let Some(root) = PROCESS_ROOT.get() {
+        return Ok(*root);
+    }
+    let mut root = [0u8; 32];
+    SystemRandom::new().fill(&mut root).map_err(|_| SessionError::Crypto)?;
+    Ok(*PROCESS_ROOT.get_or_init(|| root))
+}
+
+/// The session identity key of one app (crypto-contract §8.7). EncAuth
+/// vouchers pin its public half (`enc_pub`), so a voucher for one app cannot
+/// open a session for another app of this enclave.
+pub struct Identity {
+    keypair: EcKeyPair,
+    /// Public key, SEC1 uncompressed (65 B, big-endian).
+    pub pub_sec1: [u8; 65],
+}
+
+/// The identity key of `app`, derived on every call: there is nothing to keep
+/// or to drop when an app is unloaded.
+pub fn identity_for(app: &SessionApp) -> Result<Identity, SessionError> {
+    let root = match (&app.app_id, SEALED_ROOT.get()) {
+        (Some(_), Some(root)) => *root,
+        _ => process_root()?,
+    };
+    // SGX private scalars are little-endian.
+    let mut scalar = session_identity::identity_scalar(&root, app);
+    scalar.reverse();
+    let private = EcPrivateKey::from(&scalar);
+    scalar.fill(0);
+    let public = private.export_public_key().map_err(|_| SessionError::Crypto)?;
+    Ok(Identity {
+        keypair: EcKeyPair::from((private, public)),
+        pub_sec1: crate::encauth::ec256_pubkey_to_sec1(&public.public_key()),
+    })
 }
 
 fn with_table<R>(f: impl FnOnce(&mut BTreeMap<String, SessionEntry>) -> R) -> R {
@@ -172,9 +201,14 @@ pub struct Bootstrap {
 }
 
 /// Derive a fresh session key from `sdk_pub` (SEC1 uncompressed, 65
-/// bytes) against the enclave's long-lived identity key, and store it
-/// in the table.
-pub fn bootstrap(sdk_pub: &[u8], now: u64) -> Result<Bootstrap, SessionError> {
+/// bytes) against `identity`, the identity key of `app`, and store it in the
+/// table, bound to `app`.
+pub fn bootstrap(
+    sdk_pub: &[u8],
+    app: &SessionApp,
+    identity: &Identity,
+    now: u64,
+) -> Result<Bootstrap, SessionError> {
     if sdk_pub.len() != 65 || sdk_pub[0] != 0x04 {
         return Err(SessionError::InvalidPubKey);
     }
@@ -182,13 +216,13 @@ pub fn bootstrap(sdk_pub: &[u8], now: u64) -> Result<Bootstrap, SessionError> {
     let rng = SystemRandom::new();
 
     // Static identity ECDH via sgx_tcrypto / IPP
-    // (`sgx_ecc256_compute_shared_dhkey`): the same enclave key serves
-    // every bootstrap so EncAuth vouchers can pin `enc_pub`. IPP
-    // validates the peer point during the computation.
-    let keypair = identity_keypair()?;
+    // (`sgx_ecc256_compute_shared_dhkey`): one key serves every bootstrap of
+    // an app so EncAuth vouchers can pin `enc_pub`. IPP validates the peer
+    // point during the computation.
     let peer = crate::encauth::sec1_to_ec256_pubkey(sdk_pub)
         .ok_or(SessionError::InvalidPubKey)?;
-    let share = keypair
+    let share = identity
+        .keypair
         .shared_key(&peer)
         .map_err(|_| SessionError::InvalidPubKey)?;
     // sgx_ec256_dh_shared_t is little-endian; the HKDF IKM is the
@@ -196,11 +230,6 @@ pub fn bootstrap(sdk_pub: &[u8], now: u64) -> Result<Bootstrap, SessionError> {
     // Go crypto/ecdh, WebCrypto deriveBits, and ring.
     let mut shared = share.shared_key().s.to_vec();
     shared.reverse();
-
-    let server_pub = crate::encauth::ec256_pubkey_to_sec1(
-        &keypair.public_key().public_key(),
-    )
-    .to_vec();
 
     // Generate 16 random bytes; session_id is the base64url (no-padding)
     // encoding of those bytes. The HKDF salt MUST be the raw 16 bytes,
@@ -245,6 +274,7 @@ pub fn bootstrap(sdk_pub: &[u8], now: u64) -> Result<Bootstrap, SessionError> {
         t.insert(
             session_id.clone(),
             SessionEntry {
+                app: app.clone(),
                 aead_key,
                 c2s_prefix,
                 s2c_prefix,
@@ -258,7 +288,7 @@ pub fn bootstrap(sdk_pub: &[u8], now: u64) -> Result<Bootstrap, SessionError> {
 
     Ok(Bootstrap {
         session_id,
-        enc_pub: server_pub,
+        enc_pub: identity.pub_sec1.to_vec(),
         expires_at,
     })
 }
@@ -279,9 +309,12 @@ fn cbor_encode_envelope(ctr: u64, ct: &[u8]) -> Vec<u8> {
 
 /// Decrypt a sealed request body. Returns the plaintext.
 ///
-/// `method` and `path` are taken from the OUTER (cleartext) HTTP request.
+/// `method` and `path` are taken from the OUTER (cleartext) HTTP request, and
+/// `app` is the app its host names now. A session of another app, or of other
+/// code under the same name, is answered as an unknown one.
 pub fn open_request(
     session_id: &str,
+    app: &SessionApp,
     method: &str,
     path: &str,
     sealed_body: &[u8],
@@ -294,6 +327,9 @@ pub fn open_request(
         let entry = t.get_mut(session_id).ok_or(SessionError::UnknownSession)?;
         if entry.expires_at <= now {
             t.remove(session_id);
+            return Err(SessionError::UnknownSession);
+        }
+        if entry.app != *app {
             return Err(SessionError::UnknownSession);
         }
         if (ctr as i64) <= entry.c2s_last_seen {
@@ -480,6 +516,21 @@ mod tests {
         assert_eq!(hkdf_expand(&prk, KEY_INFO, 32), hex_to_bytes(KAT_AEAD_KEY_HEX));
         assert_eq!(hkdf_expand(&prk, C2S_INFO, 4), hex_to_bytes(KAT_C2S_PREFIX_HEX));
         assert_eq!(hkdf_expand(&prk, S2C_INFO, 4), hex_to_bytes(KAT_S2C_PREFIX_HEX));
+    }
+
+    /// Needs IPP, so it runs only under the SGX test harness: the public key
+    /// belongs to the derived scalar, and two apps have two keys.
+    #[test]
+    fn identity_is_per_app() {
+        let app = |id: u8| SessionApp {
+            name: String::from("a"),
+            app_id: Some([id; 16]),
+            code_hash: [7; 32],
+        };
+        let a = identity_for(&app(1)).unwrap();
+        assert_eq!(a.pub_sec1, identity_for(&app(1)).unwrap().pub_sec1);
+        assert_ne!(a.pub_sec1, identity_for(&app(2)).unwrap().pub_sec1);
+        assert!(a.keypair.public_key().check_point().unwrap());
     }
 
     #[test]
