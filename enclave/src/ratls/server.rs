@@ -1241,13 +1241,13 @@ fn handle_http_request_with_session(
     }
 }
 
-/// The loaded app a request's `Host` names, with its workload digest: its
-/// registered hostname or a direct alias of it, as [`fido2_app_for_host`]
-/// finds it. `None` when the host names no loaded app.
+/// The loaded app a request's `Host` names: its registered hostname or a
+/// direct alias of it, as [`fido2_app_for_host`] finds it. With it, the digests
+/// a voucher for it may carry, the app's workload digest first. `None` when the host names no loaded app.
 #[cfg(feature = "wasm")]
 fn session_app(
     http_req: &enclave_os_common::protocol::HttpRequest,
-) -> Option<(crate::session_identity::SessionApp, Option<[u8; 32]>)> {
+) -> Option<(crate::session_identity::SessionApp, Vec<[u8; 32]>)> {
     use enclave_os_common::oids::{APP_CODE_HASH_OID, APP_ID_OID, APP_KEY_SOURCE_OID};
 
     let host = crate::sni_limits::normalize_host_header(http_req.host.as_deref()?);
@@ -1267,8 +1267,12 @@ fn session_app(
         None => None,
     };
     let key_source = core::str::from_utf8(value(APP_KEY_SOURCE_OID).unwrap_or_default()).ok()?;
-    let digest = crate::session_identity::workload_digest(&cert.merkle_root, &code_hash, key_source);
-    Some((crate::session_identity::SessionApp { name, app_id, code_hash }, digest))
+    let digests = [
+        crate::session_identity::workload_digest(&cert.merkle_root, &code_hash, key_source),
+        crate::session_identity::workload_digest_null_image(&cert.merkle_root, &code_hash, key_source),
+    ];
+    let digests = digests.into_iter().flatten().collect();
+    Some((crate::session_identity::SessionApp { name, app_id, code_hash }, digests))
 }
 
 /// Without the WASM runtime no host names an app, so there are no sealed
@@ -1276,7 +1280,7 @@ fn session_app(
 #[cfg(not(feature = "wasm"))]
 fn session_app(
     _http_req: &enclave_os_common::protocol::HttpRequest,
-) -> Option<(crate::session_identity::SessionApp, Option<[u8; 32]>)> {
+) -> Option<(crate::session_identity::SessionApp, Vec<[u8; 32]>)> {
     None
 }
 
@@ -1350,10 +1354,10 @@ fn handle_session_bootstrap(
         Err(_) => return HttpHandleResult::err(503, "no trusted time"),
     };
 
-    let Some((app, workload_digest)) = session_app(http_req) else {
+    let Some((app, digests)) = session_app(http_req) else {
         return HttpHandleResult::err(404, "unknown host");
     };
-    let identity = match crate::sessionrelay::identity_for(&app, workload_digest.as_ref()) {
+    let identity = match crate::sessionrelay::identity_for(&app, digests.first()) {
         Ok(i) => i,
         Err(e) => return HttpHandleResult::err(e.http_status(), e.as_str()),
     };
@@ -1373,7 +1377,7 @@ fn handle_session_bootstrap(
                     .with_header(crate::encauth::ENCAUTH_REJECT_HEADER, "rate-limited");
             }
         }
-        match verify_encauth_request(env, &identity.pub_sec1, workload_digest.as_ref(), now) {
+        match verify_encauth_request(env, &identity.pub_sec1, &digests, now) {
             Ok(payload) => sub = Some(payload.sub),
             Err(e) => reject = Some(e),
         }
@@ -1417,7 +1421,7 @@ fn handle_session_bootstrap(
 fn verify_encauth_request(
     env: &crate::encauth::EncAuthEnvelope,
     enc_pub: &[u8; 65],
-    workload_digest: Option<&[u8; 32]>,
+    workload_digests: &[[u8; 32]],
     now: u64,
 ) -> Result<crate::encauth::EncAuthPayload, &'static str> {
     #[cfg(feature = "wasm")]
@@ -1428,11 +1432,11 @@ fn verify_encauth_request(
             &config.jwks_uri,
         )
         .map_err(|_| "idp jwks unavailable")?;
-        crate::encauth::verify_encauth(env, &keys, enc_pub, workload_digest, None, now)
+        crate::encauth::verify_encauth(env, &keys, enc_pub, workload_digests, None, now)
     }
     #[cfg(not(feature = "wasm"))]
     {
-        let _ = (env, enc_pub, workload_digest, now);
+        let _ = (env, enc_pub, workload_digests, now);
         Err("no trusted idp key source (egress disabled)")
     }
 }

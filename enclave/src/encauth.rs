@@ -100,9 +100,9 @@ pub struct EncAuthPayload {
 /// Verify an EncAuth envelope. `idp_keys` are the IdP's current P-256
 /// signing keys in SEC1 uncompressed form (from the JWKS — any may have
 /// produced `idp_sig`, mirroring the Go verifier's empty-kid lookup).
-/// `enc_static_pub_sec1` and `expected_workload_digest` are those of the app
-/// the bootstrap is routed to. With no digest (`None`) every voucher is
-/// refused. `expected_quote_digest`, when armed, is the wallet attestation
+/// `enc_static_pub_sec1` and `expected_workload_digests` are those of the app
+/// the bootstrap is routed to; the voucher must carry one of the digests, and
+/// with none every voucher is refused. `expected_quote_digest`, when armed, is the wallet attestation
 /// digest (crypto-contract §4.1 — never a certificate hash).
 ///
 /// Verification order: idp_sig → hw_sig → workload digest → enc_pub →
@@ -112,7 +112,7 @@ pub fn verify_encauth(
     env: &EncAuthEnvelope,
     idp_keys: &[Vec<u8>],
     enc_static_pub_sec1: &[u8],
-    expected_workload_digest: Option<&[u8; 32]>,
+    expected_workload_digests: &[[u8; 32]],
     expected_quote_digest: Option<&[u8; 32]>,
     now: u64,
 ) -> Result<EncAuthPayload, &'static str> {
@@ -163,7 +163,7 @@ pub fn verify_encauth(
     // The app must be what the wallet verified: its code, configuration and
     // key source. Before enc_pub, which changes with them, so the holder is
     // told that the app changed and not the platform.
-    if expected_workload_digest.map(|d| d.as_slice()) != Some(payload.workload_digest.as_slice()) {
+    if !expected_workload_digests.iter().any(|d| d.as_slice() == payload.workload_digest) {
         return Err(ERR_WORKLOAD);
     }
 
@@ -534,8 +534,8 @@ mod tests {
         let idp_keys = vec![kat_hex(KAT_IDP_PUB_HEX)];
         let enc_pub = kat_hex(KAT_ENC_PUB_HEX);
 
-        let wd = [0xA1u8; 32];
-        let p = verify_encauth(&kat_envelope(), &idp_keys, &enc_pub, Some(&wd), None, KAT_NOW)
+        let wd = [[0xA1u8; 32]];
+        let p = verify_encauth(&kat_envelope(), &idp_keys, &enc_pub, &wd, None, KAT_NOW)
             .expect("pinned fixture rejected");
         assert_eq!(p.sub, "kat-user");
         assert_eq!(p.sid, "kat-sid");
@@ -547,18 +547,18 @@ mod tests {
         payload_bytes[last] ^= 0x01;
         let mut bad = kat_envelope();
         bad.payload = crate::sessionrelay::b64url_encode(&payload_bytes);
-        assert!(verify_encauth(&bad, &idp_keys, &enc_pub, Some(&wd), None, KAT_NOW).is_err());
+        assert!(verify_encauth(&bad, &idp_keys, &enc_pub, &wd, None, KAT_NOW).is_err());
 
         // Wrong enclave identity → rejected.
         let mut other = kat_hex(KAT_ENC_PUB_HEX);
         other[10] ^= 0x01;
         assert_eq!(
-            verify_encauth(&kat_envelope(), &idp_keys, &other, Some(&wd), None, KAT_NOW).err(),
+            verify_encauth(&kat_envelope(), &idp_keys, &other, &wd, None, KAT_NOW).err(),
             Some(ERR_ENC_PUB),
         );
 
         // Another app's digest, or an app with none → rejected.
-        for wd in [Some(&[0xA2u8; 32]), None] {
+        for wd in [&[[0xA2u8; 32]][..], &[]] {
             assert_eq!(
                 verify_encauth(&kat_envelope(), &idp_keys, &enc_pub, wd, None, KAT_NOW).err(),
                 Some(ERR_WORKLOAD),
@@ -566,6 +566,6 @@ mod tests {
         }
 
         // Outside the window → rejected.
-        assert!(verify_encauth(&kat_envelope(), &idp_keys, &enc_pub, Some(&wd), None, 4_000_000_001).is_err());
+        assert!(verify_encauth(&kat_envelope(), &idp_keys, &enc_pub, &wd, None, 4_000_000_001).is_err());
     }
 }

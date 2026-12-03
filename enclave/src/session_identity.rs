@@ -100,6 +100,27 @@ pub fn workload_digest(
     code_hash: &[u8; 32],
     key_source: &str,
 ) -> Option<[u8; 32]> {
+    digest_with(config_root, code_hash, "", key_source)
+}
+
+/// The same digest as wallets up to 1.5.15 compute it: their native module
+/// reports the absent image reference as JSON `null`, which they hash as the
+/// text `null`. It covers the same values, so a voucher with either is for the
+/// same app. To be removed once no such wallet is in use.
+pub fn workload_digest_null_image(
+    config_root: &[u8; 32],
+    code_hash: &[u8; 32],
+    key_source: &str,
+) -> Option<[u8; 32]> {
+    digest_with(config_root, code_hash, "\nworkload_image_ref=null", key_source)
+}
+
+fn digest_with(
+    config_root: &[u8; 32],
+    code_hash: &[u8; 32],
+    image_line: &str,
+    key_source: &str,
+) -> Option<[u8; 32]> {
     if *config_root == [0u8; 32] {
         return None;
     }
@@ -108,6 +129,7 @@ pub fn workload_digest(
     push_hex(&mut s, code_hash);
     s.push_str("\nworkload_config_merkle_root=");
     push_hex(&mut s, config_root);
+    s.push_str(image_line);
     if !key_source.is_empty() {
         s.push_str("\nworkload_key_source=");
         s.push_str(key_source);
@@ -218,6 +240,24 @@ mod tests {
         let without = workload_digest(&[0x11; 32], &[0x22; 32], "").unwrap();
         assert_eq!(hex(&without), "00083dc563c1bf6182a161e150e9f85eb906faba975bfe572fc4d00784dd5199");
         assert_eq!(workload_digest(&[0; 32], &[0x22; 32], "generated"), None);
+        let null = workload_digest_null_image(&[0x11; 32], &[0x22; 32], "generated").unwrap();
+        assert_eq!(hex(&null), "42dd9ec7c295a203af33184fe5a528cdcf1149bc8594db95e5106095a62cd90c");
+        assert_eq!(workload_digest_null_image(&[0; 32], &[0x22; 32], "generated"), None);
+    }
+
+    /// The app of the 2026-12-03 dev test: its certificate's values, and the
+    /// digest the wallet's own code gives for them.
+    #[test]
+    fn the_wallets_digest_of_a_real_app() {
+        let b = |s: &str| -> [u8; 32] {
+            core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+        };
+        let root = b("1e16ad1242636f9388ed76c0a6e40a32acfd5ce6713723fea06844e740940ae9");
+        let code = b("5e49b480aaa1ef8da089c7ac6272e6660e8773883469f062004e6cfdf288bf73");
+        assert_eq!(
+            hex(&workload_digest_null_image(&root, &code, "generated").unwrap()),
+            "1feb97e097884899bb26cdef9f43d8d8bbdfc34a86f96c4af9f104bd4bc1074e",
+        );
     }
 
     #[test]
