@@ -103,9 +103,9 @@ Audit entries are stored under `audit:<handle>:<020d-seq>` in the sealed KV. Eve
 
 | RPC | Description |
 |---|---|
-| `StagePendingProfile { handle, profile }` | Owner; or manager iff `mutability.manager_can` includes `PendingProfiles`; or the platform's manager-role bearer, unless `PendingProfiles` is immutable on the key. Stages a new `AttestationProfile` for later promotion. Staging authorises nothing. |
+| `StagePendingProfile { handle, profile }` | Owner; or manager iff `mutability.manager_can` includes `PendingProfiles`; or the platform's manager-role bearer, unless `PendingProfiles` is immutable on the key. Stages a new `AttestationProfile` for later promotion. Staging authorises nothing. The profile must keep the attestation servers and TCB statuses of one of the key's accepted profiles (section 10). |
 | `ListPendingProfiles { handle }` | Key principals. |
-| `PromotePendingProfile { handle, pending_id, binding? }` | Subject to the key's `PromoteProfile` rule and to `Mutability` for `PolicyField::Tees`. Promotes the profile into `policy.principals.tees`. |
+| `PromotePendingProfile { handle, pending_id, binding? }` | Subject to the key's `PromoteProfile` rule and to `Mutability` for `PolicyField::Tees`. Promotes the profile into `policy.principals.tees`, after the same check as at staging. |
 | `RevokePendingProfile { handle, pending_id }` | Owner / managers. Drops without promoting. |
 
 ### 2.6 Threshold Ed25519 keys (FROST)
@@ -185,7 +185,7 @@ A request is allowed iff there is at least one rule whose `ops` contains the req
 
 The IdP (Privasys ID by default) issues such a token after a WebAuthn assertion from the owner's passkey in their wallet, with the operation's `vault_op` and `nonce` as claims.
 
-`AttestationProfile` carries `name`, `measurements: Vec<Measurement>` (`Mrenclave(hex)` or `Tdx { mrtd, rtmr1, rtmr2 }`), `attestation_servers` (URLs with optional pinned-SPKI hash), `required_oids`, and the optional `acceptable_tcb_statuses`.
+`AttestationProfile` carries `name`, `measurements: Vec<Measurement>` (`Mrenclave(hex)` or `Tdx { mrtd, rtmr1, rtmr2 }`), `attestation_servers` (URLs with optional pinned-SPKI hash), `required_oids`, and the optional `acceptable_tcb_statuses` and `allowed_platform_ids`.
 
 ### 3.4 `Mutability`: who can change what on `UpdatePolicy`
 
@@ -446,6 +446,8 @@ The vault enforces a strict separation: a platform-driven enclave upgrade **neve
                   -> policy_version incremented; audit entry written
                   -> v(N+1) presents its quote on RA-TLS and gets its key
 ```
+
+**What a staged profile must keep.** The promote approval binds the profile's measurements, required OIDs and platform ids. The attestation servers (URL and pinned SPKI, in any order) and `acceptable_tcb_statuses` (absent, or the same set) must therefore be those of one of the key's accepted profiles, both taken from the same one. The vault checks this in `StagePendingProfile` and again in `PromotePendingProfile`, and audits a refusal. Changing them is an `UpdatePolicy`, whose approval binds the whole policy. A key with no accepted profile refuses `StagePendingProfile`: its first one is added by an `UpdatePolicy` too.
 
 The fan-out across the constellation lives entirely in `enclave-vaults-client`. Each vault evaluates its own per-key policy against its own state, independently. Partial outcomes (for example 3 of 4 vaults accept the promote) are surfaced verbatim to the caller; each vault is the sole authority over what it holds.
 
