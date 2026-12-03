@@ -105,8 +105,8 @@ pub struct EncAuthPayload {
 /// refused. `expected_quote_digest`, when armed, is the wallet attestation
 /// digest (crypto-contract §4.1 — never a certificate hash).
 ///
-/// Verification order matches Go: idp_sig → hw_sig → enc_pub → workload
-/// digest → quote_hash → time window → non-empty sid. Nothing payload-derived is
+/// Verification order: idp_sig → hw_sig → workload digest → enc_pub →
+/// quote_hash → time window → non-empty sid. Nothing payload-derived is
 /// trusted before `idp_sig` passes.
 pub fn verify_encauth(
     env: &EncAuthEnvelope,
@@ -160,16 +160,17 @@ pub fn verify_encauth(
         return Err("hw_sig verify failed");
     }
 
+    // The app must be what the wallet verified: its code, configuration and
+    // key source. Before enc_pub, which changes with them, so the holder is
+    // told that the app changed and not the platform.
+    if expected_workload_digest.map(|d| d.as_slice()) != Some(payload.workload_digest.as_slice()) {
+        return Err(ERR_WORKLOAD);
+    }
+
     // enc_pub must match the app's identity key byte for byte: another app
     // or another build has another key.
     if payload.enc_pub != enc_static_pub_sec1 {
         return Err(ERR_ENC_PUB);
-    }
-
-    // The app must be what the wallet verified: its code, configuration and
-    // key source.
-    if expected_workload_digest.map(|d| d.as_slice()) != Some(payload.workload_digest.as_slice()) {
-        return Err(ERR_WORKLOAD);
     }
 
     // Optional attestation-digest binding (crypto-contract §4.1).

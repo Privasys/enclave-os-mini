@@ -1353,7 +1353,7 @@ fn handle_session_bootstrap(
     let Some((app, workload_digest)) = session_app(http_req) else {
         return HttpHandleResult::err(404, "unknown host");
     };
-    let identity = match crate::sessionrelay::identity_for(&app) {
+    let identity = match crate::sessionrelay::identity_for(&app, workload_digest.as_ref()) {
         Ok(i) => i,
         Err(e) => return HttpHandleResult::err(e.http_status(), e.as_str()),
     };

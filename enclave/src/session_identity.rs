@@ -6,13 +6,14 @@
 //!
 //! ```text
 //! root = HKDF(runtime master key, "privasys-session/identity/v1", "root")
-//! d    = HKDF(root, "privasys-session/identity/v1", "app-id" || app id || n)
+//! d    = HKDF(root, "privasys-session/identity/v1", "app-id" || app id ||
+//!             workload digest || n)
 //! ```
 //!
 //! `d` is the P-256 private scalar and `n` a byte that only moves past 0 when
 //! the output is not a valid scalar. The master key is sealed to MRENCLAVE, so
-//! an app keeps its key across restarts and reloads on one build, and gets a
-//! new one on another build: a user approves a new runtime again
+//! an unchanged app keeps its key across restarts and reloads on one build. A
+//! changed app, or another build, has a new key, and a user approves it again
 //! (crypto-contract §8.7).
 //!
 //! Pure (ring only), so `tests/relay-limits-unit` runs it on the host.
@@ -47,20 +48,29 @@ pub fn identity_root(master: &[u8; 32]) -> [u8; 32] {
     hkdf32(master, b"root")
 }
 
-/// The P-256 private scalar (big-endian) of `app`'s identity key under `root`.
-///
-/// An app with an app id is identified by it alone, so a code change keeps the
-/// key and the workload digest refuses the old approval. One without is
-/// identified by its name and code.
-pub fn identity_scalar(root: &[u8; 32], app: &SessionApp) -> [u8; 32] {
+/// Which app an identity key is for.
+pub enum IdentityOf<'a> {
+    /// An app with an app id and a workload digest, under the sealed root. The
+    /// digest is in the derivation so that other code loaded under the same
+    /// app id has another key, which a page's pin of `enc_pub` refuses by
+    /// itself, without relying on the voucher check.
+    Attested { app_id: &'a [u8; 16], digest: &'a [u8; 32] },
+    /// Any other app, under a root that lasts as long as the process.
+    Process(&'a SessionApp),
+}
+
+/// The P-256 private scalar (big-endian) of an app's identity key under `root`.
+pub fn identity_scalar(root: &[u8; 32], of: &IdentityOf) -> [u8; 32] {
     let mut info = Vec::new();
-    match &app.app_id {
-        Some(id) => {
+    match of {
+        IdentityOf::Attested { app_id, digest } => {
             info.extend_from_slice(b"app-id");
-            info.extend_from_slice(id);
+            info.extend_from_slice(*app_id);
+            info.extend_from_slice(*digest);
         }
-        None => {
-            info.extend_from_slice(b"no-app-id");
+        IdentityOf::Process(app) => {
+            info.extend_from_slice(b"process");
+            info.extend_from_slice(&app.app_id.unwrap_or_default());
             info.extend_from_slice(&app.code_hash);
             info.extend_from_slice(app.name.as_bytes());
         }
@@ -160,27 +170,35 @@ mod tests {
         s
     }
 
+    fn attested(root: &[u8; 32], id: u8, digest: u8) -> [u8; 32] {
+        identity_scalar(
+            root,
+            &IdentityOf::Attested { app_id: &[id; 16], digest: &[digest; 32] },
+        )
+    }
+
     #[test]
     fn each_app_has_its_own_stable_key() {
         let root = identity_root(&[0x42; 32]);
-        let a = identity_scalar(&root, &app("a", Some(1), 7));
-        assert_eq!(a, identity_scalar(&root, &app("a", Some(1), 7)));
-        // The app id alone names it: a new version and a new name keep the key.
-        assert_eq!(a, identity_scalar(&root, &app("renamed", Some(1), 8)));
-        // The same name with another app id does not.
-        assert_ne!(a, identity_scalar(&root, &app("a", Some(2), 7)));
+        let a = attested(&root, 1, 9);
+        assert_eq!(a, attested(&root, 1, 9));
+        // Another app, and other code or configuration under the same app id.
+        assert_ne!(a, attested(&root, 2, 9));
+        assert_ne!(a, attested(&root, 1, 8));
         // Another build has another master key.
-        assert_ne!(a, identity_scalar(&identity_root(&[0x43; 32]), &app("a", Some(1), 7)));
+        assert_ne!(a, attested(&identity_root(&[0x43; 32]), 1, 9));
         assert!(a < P256_ORDER && a != [0u8; 32]);
     }
 
     #[test]
-    fn an_app_without_an_id_is_its_name_and_code() {
+    fn any_other_app_is_its_name_and_code() {
         let root = identity_root(&[0x42; 32]);
-        let a = identity_scalar(&root, &app("a", None, 7));
-        assert_ne!(a, identity_scalar(&root, &app("b", None, 7)));
-        assert_ne!(a, identity_scalar(&root, &app("a", None, 8)));
-        assert_ne!(a, identity_scalar(&root, &app("a", Some(7), 7)));
+        let key = |a: SessionApp| identity_scalar(&root, &IdentityOf::Process(&a));
+        let a = key(app("a", None, 7));
+        assert_eq!(a, key(app("a", None, 7)));
+        assert_ne!(a, key(app("b", None, 7)));
+        assert_ne!(a, key(app("a", None, 8)));
+        assert_ne!(a, key(app("a", Some(1), 7)));
     }
 
     /// The derivation is fixed: changing it makes every user of every app
@@ -189,7 +207,7 @@ mod tests {
     fn identity_scalar_kat() {
         let root = identity_root(&[0x42; 32]);
         assert_eq!(hex(&root), "a52c79e6c71284e9bd2b8cda9d214aabca78b9ad33449f1edfc656e667ab1c05");
-        assert_eq!(hex(&identity_scalar(&root, &app("a", Some(1), 7))), "37eb4aa5e33472b1c35efdc98adf7ccc06d5cdb7a3ce6af199f3553175c215c5");
+        assert_eq!(hex(&attested(&root, 1, 9)), "459edf521f4fe1d4538f65ed6e94ca6e4d16638978a86826c6d012c087edc856");
     }
 
     /// Expected values computed with Python's hashlib over the canonical text.

@@ -26,7 +26,7 @@ use ring::hmac;
 use ring::rand::SystemRandom;
 use sgx_crypto::ecc::{EcKeyPair, EcPrivateKey};
 
-use crate::session_identity::{self, SessionApp};
+use crate::session_identity::{self, IdentityOf, SessionApp};
 
 extern crate alloc;
 
@@ -101,10 +101,10 @@ static LAST_SWEEP: AtomicU64 = AtomicU64::new(0);
 /// Last sweep forced by a full table (see `relay_limits::make_room`).
 static LAST_FULL_SWEEP: AtomicU64 = AtomicU64::new(0);
 
-/// Root of the identity keys of apps with an app id, from the MRENCLAVE-sealed
-/// master key ([`session_identity::identity_root`]).
+/// Root of the identity keys of apps with an app id and a workload digest, from
+/// the MRENCLAVE-sealed master key ([`session_identity::identity_root`]).
 static SEALED_ROOT: OnceLock<[u8; 32]> = OnceLock::new();
-/// Root of the identity keys of apps without one: random, for the life of the
+/// Root of the identity keys of all other apps: random, for the life of the
 /// enclave process.
 static PROCESS_ROOT: OnceLock<[u8; 32]> = OnceLock::new();
 
@@ -132,15 +132,15 @@ pub struct Identity {
     pub pub_sec1: [u8; 65],
 }
 
-/// The identity key of `app`, derived on every call: there is nothing to keep
-/// or to drop when an app is unloaded.
-pub fn identity_for(app: &SessionApp) -> Result<Identity, SessionError> {
-    let root = match (&app.app_id, SEALED_ROOT.get()) {
-        (Some(_), Some(root)) => *root,
-        _ => process_root()?,
+/// The identity key of `app`, whose workload digest is `digest`. Derived on
+/// every call: there is nothing to keep or to drop when an app is unloaded.
+pub fn identity_for(app: &SessionApp, digest: Option<&[u8; 32]>) -> Result<Identity, SessionError> {
+    let (root, of) = match (&app.app_id, digest, SEALED_ROOT.get()) {
+        (Some(app_id), Some(digest), Some(root)) => (*root, IdentityOf::Attested { app_id, digest }),
+        _ => (process_root()?, IdentityOf::Process(app)),
     };
     // SGX private scalars are little-endian.
-    let mut scalar = session_identity::identity_scalar(&root, app);
+    let mut scalar = session_identity::identity_scalar(&root, &of);
     scalar.reverse();
     let private = EcPrivateKey::from(&scalar);
     scalar.fill(0);
@@ -527,9 +527,10 @@ mod tests {
             app_id: Some([id; 16]),
             code_hash: [7; 32],
         };
-        let a = identity_for(&app(1)).unwrap();
-        assert_eq!(a.pub_sec1, identity_for(&app(1)).unwrap().pub_sec1);
-        assert_ne!(a.pub_sec1, identity_for(&app(2)).unwrap().pub_sec1);
+        let wd = Some(&[9u8; 32]);
+        let a = identity_for(&app(1), wd).unwrap();
+        assert_eq!(a.pub_sec1, identity_for(&app(1), wd).unwrap().pub_sec1);
+        assert_ne!(a.pub_sec1, identity_for(&app(2), wd).unwrap().pub_sec1);
         assert!(a.keypair.public_key().check_point().unwrap());
     }
 
