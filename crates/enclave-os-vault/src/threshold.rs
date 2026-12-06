@@ -680,7 +680,7 @@ fn dkg_round1(
 ) -> Result<VaultResponse, String> {
     let now = now()?;
     // Bound to the caller, as for CreateKey.
-    let grant = crate::grant::verify_grant(grant_jwt, ctx, now)?;
+    let (grant, _) = crate::grant::verify_grant(grant_jwt, ctx, now)?;
     check_creation(handle, &grant, &vaults, threshold, index, false)?;
     // A first creation, as for CreateKey: the grant's policy must ask for
     // approvals, or opt out explicitly. A resharing renews an existing key
@@ -765,6 +765,9 @@ fn store_record(
             caller: caller.to_string(),
             committed_at: now,
         }),
+        // A threshold key is made by its DKG session, not by one caller.
+        creator: None,
+        carried_from: None,
     };
     audit_and_save(
         &mut record,
@@ -930,7 +933,7 @@ fn reshare_target1(
 ) -> Result<VaultResponse, String> {
     let now = now()?;
     // Bound to the caller, as for CreateKey.
-    let grant = crate::grant::verify_grant(grant_jwt, ctx, now)?;
+    let (grant, _) = crate::grant::verify_grant(grant_jwt, ctx, now)?;
     let old_pkp = unb64(old_pkp_b64, "old public key package")?;
     let group = frost::reshare::group_key_of(&old_pkp)?;
     // The handle may hold the old key here already (renewal in place); then

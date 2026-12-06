@@ -55,6 +55,11 @@ pub const CAPABILITY_GENERATIONS: &str = "generations-v1";
 /// (wire formats §5.3).
 pub const CAPABILITY_UPDATE_FROM: &str = "update-policy-from-v1";
 
+/// The capability a build publishes when every key it creates records its
+/// creator (`KeyRecord::creator`, returned by `GetKeyInfo`), so a client that
+/// expects a new key can refuse one it did not make.
+pub const CAPABILITY_KEY_CREATOR: &str = "key-creator-v1";
+
 /// The capability a build publishes when it reads every step-up as binding v2
 /// and has no binding v1 (wire formats §5): a client asks for a v2 approval
 /// on every key, whatever its rules say.
@@ -142,6 +147,9 @@ pub(crate) struct NewKeyPolicy {
     /// Set only for a renewal in place: the predecessor on this vault, and
     /// its material (a single-vault key must keep exactly the same value).
     pub(crate) in_place_from: Option<(String, Vec<u8>)>,
+    /// For a renewal in place: the predecessor's creator, kept as
+    /// `carried_from`.
+    pub(crate) predecessor_creator: Option<crate::types::KeyCreator>,
 }
 
 /// The caller of a renewal must be the key's owner or one of its enclaves,
@@ -188,6 +196,7 @@ pub(crate) fn new_key_policy(
             key_check: rec.key_check.or(extras.key_check),
             how: format!("renewal in place from {pred}"),
             in_place_from: Some((pred.clone(), rec.material)),
+            predecessor_creator: rec.creator,
         });
     }
 
@@ -253,6 +262,7 @@ pub(crate) fn new_key_policy(
             },
             // A carried create never supersedes anything here.
             in_place_from: None,
+            predecessor_creator: None,
         });
     }
 
@@ -283,6 +293,7 @@ pub(crate) fn new_key_policy(
         key_check: extras.key_check,
         how: "created".into(),
         in_place_from: None,
+        predecessor_creator: None,
     })
 }
 
@@ -335,7 +346,7 @@ pub(crate) fn handle_create(
     let Some(now) = now_secs() else {
         return VaultResponse::Error(NO_TRUSTED_TIME.into());
     };
-    let grant = match crate::grant::verify_grant(grant_jwt, ctx, now) {
+    let (grant, creator) = match crate::grant::verify_grant(grant_jwt, ctx, now) {
         Ok(g) => g,
         Err(e) => return VaultResponse::Error(e),
     };
@@ -482,6 +493,8 @@ pub(crate) fn handle_create(
         renewed_in_place_from,
         created_by_owner_approval,
         pending_creation: None,
+        creator: Some(creator),
+        carried_from: chosen.predecessor_creator,
     };
 
     if let Err(e) = audit_and_save(

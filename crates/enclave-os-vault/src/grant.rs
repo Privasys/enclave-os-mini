@@ -25,7 +25,7 @@ use enclave_os_common::oids::APP_ID_OID_STR;
 
 use crate::policy::tee_matches;
 use crate::sha256;
-use crate::types::{KeyPolicy, KeyType, Principal};
+use crate::types::{KeyCreator, KeyPolicy, KeyType, Principal};
 
 /// Dedicated audience: distinguishes a key-creation grant from an access token.
 pub const GRANT_AUDIENCE: &str = "privasys-vault-keycreate";
@@ -80,7 +80,7 @@ pub fn verify_grant(
     grant_jwt: &str,
     ctx: &RequestContext,
     now: u64,
-) -> Result<KeyCreationGrant, String> {
+) -> Result<(KeyCreationGrant, KeyCreator), String> {
     let cfg = enclave_os_common::oidc::global_oidc_config()
         .ok_or_else(|| "OIDC is not configured; cannot verify a key-creation grant".to_string())?;
 
@@ -102,9 +102,9 @@ pub fn verify_grant(
     }
     check_platform(grant.platform.as_deref(), &cfg.audience)?;
 
-    bind_caller(&grant, ctx)?;
+    let creator = bind_caller(&grant, ctx)?;
 
-    Ok(grant)
+    Ok((grant, creator))
 }
 
 /// Bind the grant to the caller.
@@ -123,7 +123,7 @@ pub fn verify_grant(
 ///     export applies to the same policy later, so the TEE that will use the key
 ///     is the only one that can create it. The app-id is trustworthy once the
 ///     key is: the measured runtime is the only minter of its certificates.
-fn bind_caller(grant: &KeyCreationGrant, ctx: &RequestContext) -> Result<(), String> {
+fn bind_caller(grant: &KeyCreationGrant, ctx: &RequestContext) -> Result<KeyCreator, String> {
     let peer_der = ctx
         .peer_cert_der
         .as_deref()
@@ -132,7 +132,11 @@ fn bind_caller(grant: &KeyCreationGrant, ctx: &RequestContext) -> Result<(), Str
     if let Some(cnf) = &grant.cnf {
         let thumb = URL_SAFE_NO_PAD.encode(sha256(peer_der));
         if thumb == cnf.x5t_s256 {
-            return Ok(());
+            return Ok(KeyCreator::HolderOfKey {
+                cnf: thumb,
+                grant_sub: grant.sub.clone(),
+                grant_platform: grant.platform.clone().unwrap_or_default(),
+            });
         }
         return Err(
             "grant cnf (holder-of-key) does not match the caller's RA-TLS certificate".into(),
@@ -180,8 +184,41 @@ fn bind_caller(grant: &KeyCreationGrant, ctx: &RequestContext) -> Result<(), Str
     if !named_tee {
         return Err("the caller is not a TEE the grant's policy names".into());
     }
-    Ok(())
+    tee_creator(grant, &caller_app_id, &evidence.oid_claims, ctx)
 }
+
+/// The creator record of a TEE-bound creation, from the quote the caller
+/// presented on this connection (already matched against a TEE of the
+/// grant's policy) and its certificate's claims.
+fn tee_creator(
+    grant: &KeyCreationGrant,
+    app_id: &str,
+    oid_claims: &[(String, String)],
+    ctx: &RequestContext,
+) -> Result<KeyCreator, String> {
+    let ev = ctx
+        .peer_evidence
+        .as_ref()
+        .ok_or_else(|| "key creation under a TEE grant requires evidence on this connection".to_string())?;
+    let id = crate::quote::parse_quote(&ev.quote).map_err(|e| format!("the caller's quote: {e}"))?;
+    let workload_digest = oid_claims
+        .iter()
+        .find(|(oid, _)| oid == WORKLOAD_DIGEST_OID_STR)
+        .map(|(_, v)| v.to_lowercase());
+    Ok(KeyCreator::Tee {
+        app_id: app_id.to_lowercase(),
+        tee: ev.tee.to_lowercase(),
+        measurement: id.measurement.to_lowercase(),
+        rtmr1: id.rtmr1.map(|v| v.to_lowercase()),
+        rtmr2: id.rtmr2.map(|v| v.to_lowercase()),
+        workload_digest,
+        grant_sub: grant.sub.clone(),
+        grant_platform: grant.platform.clone().unwrap_or_default(),
+    })
+}
+
+/// The workload image digest a TDX app's certificate carries.
+const WORKLOAD_DIGEST_OID_STR: &str = "1.3.6.1.4.1.65230.4.2";
 
 /// The app-id segment of an `apps.privasys.org/<app-id>` scope, or `None`.
 fn scope_app_id(scope: &str) -> Option<&str> {
@@ -206,5 +243,105 @@ mod platform_tests {
         // No prefix or case games.
         assert!(check_platform(Some("privasys-platform-testx"), "privasys-platform-test").is_err());
         assert!(check_platform(Some("Privasys-Platform"), "privasys-platform").is_err());
+    }
+}
+
+#[cfg(test)]
+mod creator_tests {
+    use super::*;
+    use crate::types::KeyCreator;
+
+    fn grant(cnf: Option<&str>) -> KeyCreationGrant {
+        serde_json::from_value(serde_json::json!({
+            "iss": "https://privasys.id", "aud": GRANT_AUDIENCE, "sub": "alice",
+            "scope": "users/alice", "key_type": "Aes256GcmKey", "exportable": false,
+            "policy": {"version": 1, "principals": {"owner": {"Oidc": {"issuer": "https://privasys.id", "sub": "alice"}}}, "operations": []},
+            "exp": 1, "platform": "privasys-platform-test",
+            "cnf": cnf.map(|c| serde_json::json!({"x5t#S256": c}))
+        }))
+        .unwrap()
+    }
+
+    fn ctx_with_cert(der: &[u8]) -> RequestContext {
+        RequestContext {
+            peer_cert_der: Some(der.to_vec()),
+            peer_evidence: None,
+            attestation: "none".into(),
+            oidc_claims: None,
+            fido2_user: None,
+            app_name: None,
+            bearer: None,
+        }
+    }
+
+    #[test]
+    fn a_holder_of_key_creation_records_the_certificate_and_the_grant() {
+        let der = b"a client certificate";
+        let thumb = URL_SAFE_NO_PAD.encode(sha256(der));
+        let c = bind_caller(&grant(Some(&thumb)), &ctx_with_cert(der)).unwrap();
+        assert_eq!(
+            c,
+            KeyCreator::HolderOfKey {
+                cnf: thumb,
+                grant_sub: "alice".into(),
+                grant_platform: "privasys-platform-test".into()
+            }
+        );
+        // Another certificate: refused, and nothing is recorded.
+        assert!(bind_caller(&grant(Some("other")), &ctx_with_cert(der)).is_err());
+    }
+
+    #[test]
+    fn the_creator_keeps_its_stored_form() {
+        let tee = KeyCreator::Tee {
+            app_id: "ab".repeat(16),
+            tee: "tdx".into(),
+            measurement: "11".repeat(48),
+            rtmr1: Some("22".repeat(48)),
+            rtmr2: Some("33".repeat(48)),
+            workload_digest: Some("44".repeat(32)),
+            grant_sub: "alice".into(),
+            grant_platform: "privasys-platform".into(),
+        };
+        let v = serde_json::to_value(&tee).unwrap();
+        assert_eq!(v["kind"], "tee");
+        assert_eq!(serde_json::from_value::<KeyCreator>(v.clone()).unwrap(), tee);
+        let sgx = KeyCreator::Tee {
+            app_id: "ab".repeat(16),
+            tee: "sgx".into(),
+            measurement: "11".repeat(32),
+            rtmr1: None,
+            rtmr2: None,
+            workload_digest: None,
+            grant_sub: "alice".into(),
+            grant_platform: "privasys-platform".into(),
+        };
+        let s = serde_json::to_string(&sgx).unwrap();
+        assert!(!s.contains("rtmr1") && !s.contains("workload_digest"), "{s}");
+        let hok = serde_json::to_value(KeyCreator::HolderOfKey {
+            cnf: "t".into(),
+            grant_sub: "alice".into(),
+            grant_platform: "privasys-platform".into(),
+        })
+        .unwrap();
+        assert_eq!(hok["kind"], "holder_of_key");
+        // An unknown field, or an unknown kind, is refused.
+        let mut bad = v;
+        bad["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<KeyCreator>(bad).is_err());
+        assert!(serde_json::from_value::<KeyCreator>(serde_json::json!({"kind": "admin"})).is_err());
+    }
+
+    #[test]
+    fn a_record_from_before_the_creator_still_reads() {
+        // Stored records from earlier builds have neither field.
+        let old = serde_json::json!({
+            "handle": "users/alice/k", "key_type": "Aes256GcmKey", "exportable": false,
+            "material": [1, 2, 3],
+            "policy": {"version": 1, "principals": {"owner": {"Oidc": {"issuer": "https://privasys.id", "sub": "alice"}}}, "operations": []},
+            "policy_version": 1, "created_at": 1, "expires_at": 2
+        });
+        let r: crate::types::KeyRecord = serde_json::from_value(old).unwrap();
+        assert!(r.creator.is_none() && r.carried_from.is_none());
     }
 }

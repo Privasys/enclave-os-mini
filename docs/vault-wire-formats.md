@@ -368,3 +368,14 @@ privasys-vault-approval/v2
 - The approval request carries what the approver is shown: the policy document as signed, or the recovery's fields, checked against the target.
 - App policies may be approved in a batch, each entry its own text and document; a recovery is always approved on its own, and app entries are never mixed with key operations.
 - **Vectors:** [`crates/enclave-os-vault/testdata/app_approval_vectors.json`](../crates/enclave-os-vault/testdata/app_approval_vectors.json).
+
+## 17. Who created a key
+
+A vault that publishes `key-creator-v1` records, for every key it creates with `CreateKey`, who created it: only what it verified when it bound the creation grant to its caller (§ key-creation grants). `GetKeyInfo` returns it as `creator`, to the key's principals only.
+
+- `{"kind": "tee", "app_id", "tee", "measurement", "rtmr1"?, "rtmr2"?, "workload_digest"?, "grant_sub", "grant_platform"}`: the grant was bound to the caller's TEE. `app_id` is the caller certificate's app-id (OID 1.3.6.1.4.1.65230.4.1), `measurement` the quote's MRENCLAVE (SGX) or MRTD (TDX), `rtmr1` and `rtmr2` the quote's TDX registers, `workload_digest` the certificate's workload image digest (OID 1.3.6.1.4.1.65230.4.2) when it carries one. All lowercase hex.
+- `{"kind": "holder_of_key", "cnf", "grant_sub", "grant_platform"}`: the grant was bound by its `cnf` to the caller's certificate thumbprint.
+
+A renewal in place also keeps its predecessor's creator as `carried_from` in the stored record. A threshold key (created by its DKG) and every key created by an earlier build have no `creator`.
+
+What a client does with it: on a path where it expects a NEW key (a first boot, the new handle of a rotation or a move) and finds one already there, it adopts it only if every member of the group answers with a `tee` creator naming the client's own app id, measurement and workload digest (from its own sealed configuration and attested identity, never from the key's policy), all members agree, and the key check matches. Otherwise it fails closed and names the creator. A vault without `key-creator-v1` is refused on those paths. Limit: the app id and workload digest come from the caller's certificate claims; see plans/key-creator-record.md in operations.

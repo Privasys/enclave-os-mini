@@ -621,6 +621,10 @@ pub struct KeyInfo {
     /// set by the vault, never from a request.
     #[serde(default, skip_serializing_if = "is_false")]
     pub created_by_owner_approval: bool,
+    /// Who created the key (key-creator-v1); see [`KeyCreator`]. Returned to
+    /// the key's principals only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<KeyCreator>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1305,6 +1309,54 @@ pub struct KeyRecord {
     /// used: its session may still abort it (wire formats §9.3.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_creation: Option<PendingCreation>,
+    /// Who created the key, as the vault verified it at `CreateKey`
+    /// (key-creator-v1). `None` for a key created before this build, and for
+    /// threshold keys (created by their DKG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<KeyCreator>,
+    /// For a renewal in place: the predecessor's creator, as this vault
+    /// recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_from: Option<KeyCreator>,
+}
+
+/// Who created a key (key-creator-v1): only what the vault itself verified
+/// when it bound the creation grant to its caller (`grant::bind_caller`).
+/// A client that expects a NEW key and finds one already there adopts it only
+/// if the creator is its own enclave (plans/key-creator-record.md).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeyCreator {
+    /// The grant was bound to the caller's TEE: its certificate's app-id
+    /// matched the grant's scope and its quote matched a TEE of the grant's
+    /// policy.
+    Tee {
+        /// The caller's app-id (OID 1.3.6.1.4.1.65230.4.1), lowercase hex.
+        app_id: String,
+        /// "sgx" or "tdx", from the quote.
+        tee: String,
+        /// SGX MRENCLAVE or TDX MRTD, lowercase hex, from the quote.
+        measurement: String,
+        /// TDX RTMR1 and RTMR2, lowercase hex; absent for SGX.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rtmr1: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rtmr2: Option<String>,
+        /// The workload image digest (OID 1.3.6.1.4.1.65230.4.2) from the
+        /// caller's certificate, when it names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workload_digest: Option<String>,
+        /// The grant's subject and platform.
+        grant_sub: String,
+        grant_platform: String,
+    },
+    /// The grant was bound by holder-of-key: the caller's certificate
+    /// thumbprint equals the grant's `cnf` (an owner's or admin's CLI).
+    HolderOfKey {
+        cnf: String,
+        grant_sub: String,
+        grant_platform: String,
+    },
 }
 
 /// Who may still abort a threshold key that has not served anything yet.

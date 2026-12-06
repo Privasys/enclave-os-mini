@@ -28,6 +28,7 @@ pub(crate) fn handle_identity() -> VaultResponse {
             CAPABILITY_UPDATE_FROM.to_string(),
             CAPABILITY_BINDING_V2_ALWAYS.to_string(),
             tomb::CAPABILITY_TOMBSTONES.to_string(),
+            CAPABILITY_KEY_CREATOR.to_string(),
         ],
     }
 }
@@ -79,6 +80,7 @@ pub(crate) fn handle_get_info(handle: &str, ctx: &RequestContext) -> VaultRespon
         threshold,
         renewed_in_place_from: record.renewed_in_place_from,
         created_by_owner_approval: record.created_by_owner_approval,
+        creator: record.creator,
     })
 }
 

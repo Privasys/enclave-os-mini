@@ -41,7 +41,7 @@ mod pending;
 mod read;
 mod rules;
 
-pub use create::{CAPABILITY_BINDING_V2_ALWAYS, CAPABILITY_GENERATIONS, CAPABILITY_UPDATE_FROM};
+pub use create::{CAPABILITY_BINDING_V2_ALWAYS, CAPABILITY_GENERATIONS, CAPABILITY_KEY_CREATOR, CAPABILITY_UPDATE_FROM};
 use create::*;
 use delete::*;
 use ops::*;
@@ -648,6 +648,8 @@ mod step1_tests {
             renewed_in_place_from: renewed_in_place_from.map(String::from),
             created_by_owner_approval: false,
             pending_creation: None,
+            creator: None,
+            carried_from: None,
         }
     }
 
@@ -810,6 +812,8 @@ mod tombstone_tests {
             renewed_in_place_from: None,
             created_by_owner_approval: false,
             pending_creation: None,
+            creator: None,
+            carried_from: None,
         };
         audit_and_save(&mut record, "CreateKey", "oidc:alice", AuditDecision::Allowed, "").unwrap();
         let store = kv().unwrap().lock().unwrap();
@@ -1058,6 +1062,8 @@ mod tombstone_tests {
             renewed_in_place_from: None,
             created_by_owner_approval: false,
             pending_creation: None,
+            creator: None,
+            carried_from: None,
         };
         audit_and_save(&mut record, "CreateKey", "oidc:alice", AuditDecision::Allowed, "").unwrap();
         let send = |p: &KeyPolicy| {
