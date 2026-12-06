@@ -1,9 +1,9 @@
 // Copyright (c) Privasys. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
-//! Step 2a (wire formats §15): providers on a key, relayed and credential
-//! approvals, enrolment, listing. Runs inside `tombstone_tests`, on its
-//! in-memory host.
+// Step 2a (wire formats §15): providers on a key, relayed and credential
+// approvals, enrolment, listing. Runs inside `tombstone_tests`, on its
+// in-memory host.
 
 use super::*;
 use crate::providers::test_tokens;

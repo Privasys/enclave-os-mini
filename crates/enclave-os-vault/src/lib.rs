@@ -914,7 +914,8 @@ mod tombstone_tests {
 
     #[test]
     fn a_cut_short_delete_is_finished_by_the_next_touch() {
-        let h = "users/alice/t3";
+        // Its own handle: the tests share one store and run in parallel.
+        let h = "users/alice/cut-short-delete";
         put_key(h);
         let rec: KeyRecord = serde_json::from_slice(&raw_record(h).unwrap()).unwrap();
         // The tombstone was written, then the vault stopped.
@@ -1470,6 +1471,10 @@ mod tombstone_tests {
         assert_eq!(serde_json::to_value(&c.policy).unwrap(), serde_json::to_value(&stored).unwrap());
     }
 
-    #[path = "../step2a_tests.rs"]
-    mod step2a;
+    // Included by a path relative to this file, which resolves the same on
+    // every system (a #[path] inside this inline module would be read
+    // relative to a src/tombstone_tests directory that does not exist).
+    mod step2a {
+        include!("step2a_tests.rs");
+    }
 }
