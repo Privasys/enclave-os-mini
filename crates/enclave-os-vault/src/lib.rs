@@ -1114,6 +1114,7 @@ mod tombstone_tests {
             policy: grant_policy,
             exp: NOW + 300,
             cnf: None,
+            platform: Some("privasys-platform".into()),
         };
         let carried = |owner: &str| {
             let mut p = alice_policy(serde_json::json!([

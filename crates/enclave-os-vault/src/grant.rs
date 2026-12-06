@@ -54,6 +54,22 @@ pub struct KeyCreationGrant {
     pub exp: u64,
     #[serde(default)]
     pub cnf: Option<Cnf>,
+    /// The platform the grant was minted for: the platform audience of the
+    /// control plane or person that asked privasys.id for it
+    /// (`privasys-platform`, `privasys-platform-test`). A vault takes only a
+    /// grant for the platform it serves, so a test control plane's grant never
+    /// creates a key on a production vault. Required.
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// A grant must name the platform this vault serves (its OIDC audience).
+fn check_platform(grant_platform: Option<&str>, own: &str) -> Result<(), String> {
+    match grant_platform {
+        None | Some("") => Err("key-creation grant names no platform: it must name the platform it was minted for".into()),
+        Some(p) if p == own => Ok(()),
+        Some(p) => Err(format!("key-creation grant is for platform '{p}', and this vault serves '{own}'")),
+    }
 }
 
 /// Verify a key-creation grant and bind it to the caller.
@@ -84,6 +100,7 @@ pub fn verify_grant(
     if now >= grant.exp {
         return Err("key-creation grant has expired".into());
     }
+    check_platform(grant.platform.as_deref(), &cfg.audience)?;
 
     bind_caller(&grant, ctx)?;
 
@@ -169,4 +186,25 @@ fn bind_caller(grant: &KeyCreationGrant, ctx: &RequestContext) -> Result<(), Str
 /// The app-id segment of an `apps.privasys.org/<app-id>` scope, or `None`.
 fn scope_app_id(scope: &str) -> Option<&str> {
     scope.strip_prefix("apps.privasys.org/")
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::check_platform;
+
+    #[test]
+    fn a_grant_is_taken_only_for_the_vaults_own_platform() {
+        assert!(check_platform(Some("privasys-platform"), "privasys-platform").is_ok());
+        assert!(check_platform(Some("privasys-platform-test"), "privasys-platform-test").is_ok());
+        // A test control plane's grant on a production vault, and the reverse.
+        let e = check_platform(Some("privasys-platform-test"), "privasys-platform").unwrap_err();
+        assert!(e.contains("is for platform 'privasys-platform-test'"), "{e}");
+        assert!(check_platform(Some("privasys-platform"), "privasys-platform-test").is_err());
+        // A grant from before the claim, or an empty one, is refused.
+        assert!(check_platform(None, "privasys-platform").unwrap_err().contains("names no platform"));
+        assert!(check_platform(Some(""), "privasys-platform").is_err());
+        // No prefix or case games.
+        assert!(check_platform(Some("privasys-platform-testx"), "privasys-platform-test").is_err());
+        assert!(check_platform(Some("Privasys-Platform"), "privasys-platform").is_err());
+    }
 }
