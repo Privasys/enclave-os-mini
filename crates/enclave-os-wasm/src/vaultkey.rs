@@ -458,6 +458,23 @@ fn check_own_creator(
     Ok(())
 }
 
+/// A group that names one vault twice would have it counted, and asked, twice,
+/// so "every member" would pass with fewer distinct vaults. Endpoints are
+/// compared as trimmed, lowercase `host:port`.
+fn refuse_duplicate_endpoints(endpoints: &[String]) -> Result<(), String> {
+    let mut seen: Vec<String> = Vec::with_capacity(endpoints.len());
+    for ep in endpoints {
+        let n = ep.trim().to_ascii_lowercase();
+        if seen.contains(&n) {
+            return Err(format!(
+                "vaultkey: the vault group names {n} more than once, so its key's creator cannot be judged"
+            ));
+        }
+        seen.push(n);
+    }
+    Ok(())
+}
+
 /// Ask EVERY member of `cfg` who created `handle`, and apply
 /// [`check_own_creator`]. A member that fails to answer counts as no creator.
 pub fn confirm_own_creator(
@@ -467,6 +484,7 @@ pub fn confirm_own_creator(
     app_id: Option<&[u8]>,
 ) -> Result<(), String> {
     let own = OwnIdentity::current(app_id)?;
+    refuse_duplicate_endpoints(&cfg.endpoints)?;
     let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
         .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
     let policy = build_ratls_policy(cfg, code_hash, app_id)?;
@@ -1166,6 +1184,16 @@ mod creator_tests {
         let mut extra = tee(APP, MR).unwrap();
         extra["note"] = json!("x");
         assert!(check_own_creator("h", 1, &[Some(extra)], &own()).is_err());
+    }
+
+    #[test]
+    fn a_group_naming_one_vault_twice_is_refused() {
+        let ok = vec!["a.example:443".to_string(), "b.example:443".to_string()];
+        assert!(refuse_duplicate_endpoints(&ok).is_ok());
+        let dup = vec!["a.example:443".to_string(), " A.Example:443 ".to_string()];
+        assert!(refuse_duplicate_endpoints(&dup).unwrap_err().contains("more than once"));
+        let other_port = vec!["a.example:443".to_string(), "a.example:444".to_string()];
+        assert!(refuse_duplicate_endpoints(&other_port).is_ok());
     }
 
     #[test]
