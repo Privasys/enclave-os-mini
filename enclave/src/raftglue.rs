@@ -293,7 +293,7 @@ fn fetch_vault_ck(cfg: &RaftVaultConfig) -> Result<[u8; 32], String> {
     let vcfg = vault_config(cfg)?;
     let code_hash = crate::ratls::attestation::self_mrenclave()
         .map_err(|e| format!("self measurement: {e}"))?;
-    vaultkey::resolve_or_provision(
+    let (ck, origin) = vaultkey::resolve_or_provision(
         &vcfg,
         &cfg.handle,
         &cfg.grant,
@@ -302,8 +302,15 @@ fn fetch_vault_ck(cfg: &RaftVaultConfig) -> Result<[u8; 32], String> {
         None,
         None,
     )
-    .map(|(ck, _)| ck)
-    .map_err(|e| format!("cluster credential: {e}"))
+    .map_err(|e| format!("cluster credential: {e}"))?;
+    // A grant is given only to the first boot of the first node, which
+    // expects to CREATE the credential. One already there is adopted only if
+    // this node's own enclave created it (plans/key-creator-record.md).
+    if !cfg.grant.is_empty() && origin == enclave_os_wasm::kek_material::KeyOrigin::Reconstructed {
+        vaultkey::confirm_own_creator(&vcfg, &cfg.handle, &code_hash, cfg.app_id.as_deref())
+            .map_err(|e| format!("cluster credential: {e}"))?;
+    }
+    Ok(ck)
 }
 
 #[cfg(not(all(feature = "wasm", feature = "egress")))]

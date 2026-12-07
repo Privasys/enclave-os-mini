@@ -197,6 +197,13 @@ fn resolve_vault_backed_key(
             (key, format!("vault:{}", vb.handle))
         }
         None => {
+            // No blob here means this load expected a NEW key. One that was
+            // already there is adopted only if this app's own enclave created
+            // it (a crash between create and blob); anyone else holding a
+            // creation grant could have planted it (plans/key-creator-record.md).
+            if origin == crate::kek_material::KeyOrigin::Reconstructed {
+                vaultkey::confirm_own_creator(&cfg, &vb.handle, code_hash, app_id_slice)?;
+            }
             // A key that already existed with no blob here, while the app's
             // KV holds data: a new DEK would orphan that data, so refuse.
             may_generate_dek(origin, app_kv_has_data(app_name)?, &vb.handle)?;
@@ -292,7 +299,7 @@ fn rotate_vault_backed_key(
     // New KEK: create the new generation with the platform-minted grant; on a
     // renewal, from the old KEK's material.
     let material = if renew { Some(&old_kek) } else { None };
-    let (new_kek, _) = vaultkey::resolve_or_provision(
+    let (new_kek, new_origin) = vaultkey::resolve_or_provision(
         new_cfg,
         new_handle,
         new_grant,
@@ -301,6 +308,13 @@ fn rotate_vault_backed_key(
         material,
         renewal.as_ref(),
     )?;
+    // A rotation or move expects a NEW key at the new handle: one already there
+    // is adopted only if this app's own enclave created it. A renewal needs no
+    // such check: check_renewed below proves the key holds the KEK the app
+    // already has, which no one else knows.
+    if !renew && new_origin == crate::kek_material::KeyOrigin::Reconstructed {
+        vaultkey::confirm_own_creator(new_cfg, new_handle, code_hash, app_id_slice)?;
+    }
     if renew {
         // Whether this call created the handle or a retry found it, it must
         // hold the KEK the app has now, or the app would lose its data.

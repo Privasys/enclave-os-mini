@@ -274,6 +274,11 @@ struct VaultResponse {
 struct KeyInfoResp {
     key_type: serde_json::Value,
     exportable: bool,
+    /// Who created the key (key-creator-v1, wire formats §17), kept raw so a
+    /// kind this build does not know never breaks the other readers of
+    /// `GetKeyInfo`; [`check_own_creator`] parses it strictly.
+    #[serde(default)]
+    creator: Option<serde_json::Value>,
 }
 
 /// `GetPolicy` response: the policy is walked generically (we only
@@ -334,6 +339,149 @@ fn read_key_shape(
         }
     }
     found.ok_or_else(|| "vaultkey: no source vault".into())
+}
+
+// ===========================================================================
+//  Who created a key (key-creator-v1, plans/key-creator-record.md)
+// ===========================================================================
+
+/// A key's creator as a vault recorded it (wire formats §17). Parsed strictly:
+/// an unknown kind or field is not this app's own creator.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum KeyCreator {
+    Tee {
+        app_id: String,
+        tee: String,
+        measurement: String,
+        #[serde(default)]
+        rtmr1: Option<String>,
+        #[serde(default)]
+        rtmr2: Option<String>,
+        #[serde(default)]
+        workload_digest: Option<String>,
+        grant_sub: String,
+        grant_platform: String,
+    },
+    HolderOfKey {
+        cnf: String,
+        grant_sub: String,
+        grant_platform: String,
+    },
+}
+
+/// What this enclave knows of itself, never taken from a key or its policy:
+/// the app-id it presents (from its own sealed load) and the MRENCLAVE it
+/// runs under (from its own report). Lowercase hex.
+pub struct OwnIdentity {
+    pub app_id: String,
+    pub measurement: String,
+}
+
+impl OwnIdentity {
+    /// This enclave's own identity for `app_id`: refused without an app-id
+    /// (a vault never records a TEE creator without one) or a measurement.
+    pub fn current(app_id: Option<&[u8]>) -> Result<Self, String> {
+        let app_id = app_id
+            .filter(|a| !a.is_empty())
+            .ok_or("vaultkey: this app has no app-id, so a key found at a new handle cannot be shown to be its own")?;
+        let mr = enclave_os_egress::enclave_self_mrenclave()
+            .ok_or("vaultkey: this enclave's own measurement is unavailable")?;
+        Ok(Self {
+            app_id: enclave_os_common::hex::hex_encode(app_id).to_lowercase(),
+            measurement: enclave_os_common::hex::hex_encode(&mr).to_lowercase(),
+        })
+    }
+}
+
+/// The rule for a path that expected a NEW key and found one already there:
+/// adopt it only if every member of the group answered with a TEE creator,
+/// all identical, naming this app's own app-id and this enclave's own
+/// measurement (SGX: no RTMRs). `creators` holds one entry per member of the
+/// group, in any order; a member that did not answer, or answered without a
+/// creator, is `None`. A list of any other length is refused, so a list built
+/// from the answers alone can never pass. Holder-of-key creators are refused.
+fn check_own_creator(
+    handle: &str,
+    members: usize,
+    creators: &[Option<serde_json::Value>],
+    own: &OwnIdentity,
+) -> Result<(), String> {
+    let refuse = |why: String| {
+        Err(format!(
+            "vaultkey: a key already exists at {handle:?}, where a new one was expected, and it \
+             was not created by this app's own enclave ({why}); nothing was adopted. The owner \
+             deletes the key and retries"
+        ))
+    };
+    if members == 0 {
+        return refuse("the group has no members".into());
+    }
+    if creators.len() != members {
+        return refuse(format!("{} answers for {members} members", creators.len()));
+    }
+    if own.app_id.is_empty() || own.measurement.is_empty() {
+        return refuse("this enclave's own identity is incomplete".into());
+    }
+    let mut first: Option<KeyCreator> = None;
+    for (i, raw) in creators.iter().enumerate() {
+        let Some(raw) = raw else {
+            return refuse(format!(
+                "member {i} gave no creator: unreachable, an earlier vault build, or a key from before the record"
+            ));
+        };
+        let c: KeyCreator = match serde_json::from_value(raw.clone()) {
+            Ok(c) => c,
+            Err(e) => return refuse(format!("member {i} gave a creator this build cannot read: {e}")),
+        };
+        if let KeyCreator::HolderOfKey { cnf, grant_sub, grant_platform } = &c {
+            return refuse(format!(
+                "member {i} says certificate {cnf} created it, for {grant_sub} on {grant_platform}"
+            ));
+        }
+        match &first {
+            None => first = Some(c),
+            Some(f) if *f == c => {}
+            Some(_) => return refuse("the members disagree on its creator".into()),
+        }
+    }
+    let Some(KeyCreator::Tee { app_id, tee, measurement, rtmr1, rtmr2, .. }) = first else {
+        return refuse("no creator".into());
+    };
+    let eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    if !eq(&app_id, &own.app_id) {
+        return refuse(format!("it was created by app {app_id}"));
+    }
+    if !eq(&tee, "sgx") || rtmr1.is_some() || rtmr2.is_some() || !eq(&measurement, &own.measurement) {
+        return refuse(format!("it was created by {tee} enclave {measurement}"));
+    }
+    Ok(())
+}
+
+/// Ask EVERY member of `cfg` who created `handle`, and apply
+/// [`check_own_creator`]. A member that fails to answer counts as no creator.
+pub fn confirm_own_creator(
+    cfg: &VaultConfig,
+    handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<(), String> {
+    let own = OwnIdentity::current(app_id)?;
+    let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
+        .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
+    let policy = build_ratls_policy(cfg, code_hash, app_id)?;
+    let creators: Vec<Option<serde_json::Value>> = cfg
+        .endpoints
+        .iter()
+        .map(|ep| {
+            let req = VaultRequest::GetKeyInfo { handle: handle.into() };
+            match call_vault_response(ep, &req, &root_store, &policy) {
+                Ok(Some(vr)) => vr.key_info.and_then(|i| i.creator),
+                _ => None,
+            }
+        })
+        .collect();
+    check_own_creator(handle, cfg.endpoints.len(), &creators, &own)
 }
 
 /// A constellation's identity: its sorted member ids and its one billing id,
@@ -957,6 +1105,85 @@ fn b64url_nopad_encode(data: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod creator_tests {
+    use super::*;
+    use serde_json::json;
+
+    const APP: &str = "0123456789abcdef0123456789abcdef";
+    const MR: &str = "aa00000000000000000000000000000000000000000000000000000000000000";
+
+    fn own() -> OwnIdentity {
+        OwnIdentity { app_id: APP.into(), measurement: MR.into() }
+    }
+
+    fn tee(app: &str, mr: &str) -> Option<serde_json::Value> {
+        Some(json!({"kind": "tee", "app_id": app, "tee": "sgx", "measurement": mr,
+            "grant_sub": "s", "grant_platform": "privasys-platform"}))
+    }
+
+    #[test]
+    fn its_own_enclave_on_every_member_passes() {
+        let c = vec![tee(APP, MR), tee(APP, MR), tee(APP, MR)];
+        assert!(check_own_creator("h", 3, &c, &own()).is_ok());
+        // Case does not matter in hex.
+        let c = vec![tee(&APP.to_uppercase(), &MR.to_uppercase())];
+        assert!(check_own_creator("h", 1, &c, &own()).is_ok());
+    }
+
+    #[test]
+    fn a_missing_or_short_answer_is_refused() {
+        let e = check_own_creator("h", 3, &[tee(APP, MR), tee(APP, MR)], &own()).unwrap_err();
+        assert!(e.contains("2 answers for 3 members"), "{e}");
+        let e = check_own_creator("h", 2, &[tee(APP, MR), None], &own()).unwrap_err();
+        assert!(e.contains("member 1 gave no creator"), "{e}");
+        assert!(check_own_creator("h", 0, &[], &own()).is_err());
+    }
+
+    #[test]
+    fn another_app_or_measurement_is_refused() {
+        let other = "ffffffffffffffffffffffffffffffff";
+        assert!(check_own_creator("h", 1, &[tee(other, MR)], &own()).unwrap_err().contains("created by app"));
+        let mr2 = "bb00000000000000000000000000000000000000000000000000000000000000";
+        assert!(check_own_creator("h", 1, &[tee(APP, mr2)], &own()).is_err());
+        // Members that disagree.
+        assert!(check_own_creator("h", 2, &[tee(APP, MR), tee(APP, mr2)], &own()).unwrap_err().contains("disagree"));
+        // A TDX creator never matches an SGX enclave.
+        let mut t = tee(APP, MR).unwrap();
+        t["tee"] = json!("tdx");
+        t["rtmr1"] = json!("00");
+        assert!(check_own_creator("h", 1, &[Some(t)], &own()).is_err());
+    }
+
+    #[test]
+    fn holder_of_key_and_unknown_shapes_are_refused() {
+        let hok = json!({"kind": "holder_of_key", "cnf": "x", "grant_sub": "s", "grant_platform": "p"});
+        assert!(check_own_creator("h", 1, &[Some(hok)], &own()).unwrap_err().contains("certificate x"));
+        let unknown = json!({"kind": "operator", "grant_sub": "s", "grant_platform": "p"});
+        assert!(check_own_creator("h", 1, &[Some(unknown)], &own()).is_err());
+        let mut extra = tee(APP, MR).unwrap();
+        extra["note"] = json!("x");
+        assert!(check_own_creator("h", 1, &[Some(extra)], &own()).is_err());
+    }
+
+    #[test]
+    fn an_incomplete_own_identity_is_refused() {
+        let me = OwnIdentity { app_id: String::new(), measurement: MR.into() };
+        assert!(check_own_creator("h", 1, &[tee("", MR)], &me).is_err());
+    }
+
+    #[test]
+    fn key_info_without_creator_still_decodes() {
+        let i: KeyInfoResp = serde_json::from_str(r#"{"key_type":"Aes256","exportable":true}"#).unwrap();
+        assert!(i.creator.is_none());
+        let i: KeyInfoResp = serde_json::from_str(
+            r#"{"key_type":"Aes256","exportable":true,"creator":{"kind":"future"}}"#,
+        )
+        .unwrap();
+        assert!(i.creator.is_some());
+    }
 }
 
 #[cfg(test)]
