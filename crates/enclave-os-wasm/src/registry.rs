@@ -272,6 +272,7 @@ fn rotate_vault_backed_key(
     app_id: Option<[u8; 16]>,
     renew: bool,
     source_oidc: Option<&(String, String)>,
+    source_gone: &[String],
 ) -> Result<[u8; 32], String> {
     use crate::kek_material::{check_renewed, rewrap_dek};
     use crate::vaultkey;
@@ -279,23 +280,52 @@ fn rotate_vault_backed_key(
 
     let app_id_slice = app_id.as_ref().map(|a| a.as_slice());
 
+    // A source group with members gone for good (vaultkey::plan_gone_move): a
+    // renewal only, never a rotation, and everything is checked and the
+    // policy read from the members left before the old KEK is opened or
+    // anything is created. Without it, every source member is read as before.
+    let gone_plan = if source_gone.is_empty() {
+        None
+    } else {
+        if !renew {
+            return Err(
+                "rotate: source_gone is accepted only by a renewal that moves the key to another group"
+                    .into(),
+            );
+        }
+        let (left, gone) = vaultkey::split_gone(old_cfg, source_gone)?;
+        let renewal = vaultkey::plan_gone_move(
+            old_cfg,
+            &left,
+            &gone,
+            new_cfg,
+            old_handle,
+            code_hash,
+            app_id_slice,
+        )?;
+        Some((renewal, left))
+    };
+    let read_cfg = gone_plan.as_ref().map(|(_, left)| left).unwrap_or(old_cfg);
     // Old KEK: the key already exists, so export it (a grant is only needed to
     // CREATE). A policy denial here is the upgrade gate, not a first boot.
     let (old_kek, _) = vaultkey::resolve_or_provision(
-        old_cfg, old_handle, "", code_hash, app_id_slice, None, None,
+        read_cfg, old_handle, "", code_hash, app_id_slice, None, None,
     )?;
-    // Where the new generation's policy comes from (formats §9): copied in
-    // place, or read fresh from the source vaults and carried; nothing (the
-    // grant's policy) when the target vaults predate step 1.
-    let renewal = vaultkey::plan_renewal(
-        old_cfg,
-        new_cfg,
-        old_handle,
-        renew,
-        source_oidc,
-        code_hash,
-        app_id_slice,
-    )?;
+    let renewal = match gone_plan {
+        Some((renewal, _)) => Some(renewal),
+        // Where the new generation's policy comes from (formats §9): copied
+        // in place, or read fresh from the source vaults and carried; nothing
+        // (the grant's policy) when the target vaults predate step 1.
+        None => vaultkey::plan_renewal(
+            old_cfg,
+            new_cfg,
+            old_handle,
+            renew,
+            source_oidc,
+            code_hash,
+            app_id_slice,
+        )?,
+    };
     // New KEK: create the new generation with the platform-minted grant; on a
     // renewal, from the old KEK's material.
     let material = if renew { Some(&old_kek) } else { None };
@@ -1107,6 +1137,7 @@ impl AppRegistry {
         new_cfg: Option<crate::vaultkey::VaultConfig>,
         renew: bool,
         source_oidc: Option<(String, String)>,
+        source_gone: &[String],
     ) -> Result<AppMeta, String> {
         let meta = self
             .known
@@ -1131,6 +1162,12 @@ impl AppRegistry {
                 "rotate: new handle equals the current handle {new_handle}"
             ));
         }
+        if !source_gone.is_empty() && new_cfg.is_none() {
+            return Err(
+                "rotate: source_gone needs the target group's addressing; a key only moves off a group with members gone"
+                    .into(),
+            );
+        }
         let old_cfg = match &meta.vault_config {
             Some(c) => c.clone(),
             None => crate::vaultkey::discover(mgmt_url, environment)?,
@@ -1149,6 +1186,7 @@ impl AppRegistry {
             app_id,
             renew,
             source_oidc.as_ref(),
+            source_gone,
         )?;
 
         // Advance the sealed handle (the DEK is unchanged); on a migration the

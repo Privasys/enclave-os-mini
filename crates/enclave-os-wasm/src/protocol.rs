@@ -252,6 +252,13 @@ pub struct WasmRotateKey {
     /// KEK. Absent or `false` is the rotation above, with a fresh KEK.
     #[serde(default)]
     pub renew: bool,
+    /// Members (`"host:port"`) of the app's CURRENT vault group that are gone
+    /// for good (`source_gone`): the key then moves on the members left
+    /// (`vaultkey::plan_gone_move`). Only with `renew` and a target group;
+    /// the control plane sends it only for an administrator's renewal naming
+    /// members marked lost. Absent or empty: every member is read as before.
+    #[serde(default)]
+    pub source_gone: Option<Vec<String>>,
 }
 
 /// Host-driven billing freeze command.

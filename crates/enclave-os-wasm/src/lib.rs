@@ -2062,6 +2062,7 @@ impl EnclaveModule for WasmModule {
                         (Some(i), Some(a)) => Some((i.clone(), a.clone())),
                         _ => None,
                     },
+                    rot.source_gone.as_deref().unwrap_or(&[]),
                 )
             };
             let mgmt_result = match result {

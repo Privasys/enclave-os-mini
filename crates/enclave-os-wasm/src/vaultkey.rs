@@ -464,7 +464,7 @@ fn check_own_creator(
 fn refuse_duplicate_endpoints(endpoints: &[String]) -> Result<(), String> {
     let mut seen: Vec<String> = Vec::with_capacity(endpoints.len());
     for ep in endpoints {
-        let n = ep.trim().to_ascii_lowercase();
+        let n = norm_endpoint(ep)?;
         if seen.contains(&n) {
             return Err(format!(
                 "vaultkey: the vault group names {n} more than once, so its key's creator cannot be judged"
@@ -695,6 +695,278 @@ pub fn plan_renewal(
         carried_exportable: Some(exportable),
         carried_key_type: Some(key_type),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Moving a key off a group that lost members (source_gone)
+// ---------------------------------------------------------------------------
+//
+// A renewal or a move reads the key's policy and shape from EVERY source vault
+// (read_current_policy, read_key_shape), so a group that lost one member for
+// good cannot move its keys at all, though enough members are left to open
+// them. `source_gone` names the members that are gone. With it, a renewal moves
+// the key on the members left, under the rules of enclave-os-virtual's
+// gone.go (b29568d), which Security accepted:
+//
+//   - A move only: the renewal must name a target group that shares no
+//     endpoint and no member id with the source group (gone members
+//     included). A rotation does not accept the list, and the old blob and the
+//     old generation are kept (a renewal never deletes them).
+//   - Every entry must be one of the group's endpoints, named once; the
+//     members left must reach the group's threshold (never below 2) and be a
+//     majority of the group, counted as distinct endpoints and distinct
+//     member ids.
+//   - Each gone member is still asked once. It counts as having nothing only
+//     if it cannot be reached (an address that now runs another build fails
+//     attestation, which is the same thing) or answers, attested, that it has
+//     no such key. A tombstone ("key deleted"), the key itself, or any other
+//     answer stops the move.
+//   - Everything is checked before anything is created on the target.
+
+/// The one spelling of `host:port` used to compare endpoints: host trimmed and
+/// in lowercase, port as a plain number (1 to 65535).
+fn norm_endpoint(ep: &str) -> Result<String, String> {
+    let t = ep.trim();
+    let (host, port) = t
+        .rsplit_once(':')
+        .ok_or_else(|| format!("vaultkey: {ep:?} is not host:port"))?;
+    if host.is_empty() {
+        return Err(format!("vaultkey: {ep:?} is not host:port"));
+    }
+    let n: u16 = port
+        .parse()
+        .map_err(|_| format!("vaultkey: {ep:?} has no valid port"))?;
+    if n == 0 {
+        return Err(format!("vaultkey: {ep:?} has no valid port"));
+    }
+    Ok(format!("{}:{n}", host.to_ascii_lowercase()))
+}
+
+/// The source group with only the members left, and the gone endpoints as the
+/// group names them. Refuses an entry that is empty, unknown or repeated, a
+/// group that names one endpoint twice, and members left that are not a
+/// majority of the group or fewer than its threshold (never below 2).
+pub fn split_gone(src: &VaultConfig, gone: &[String]) -> Result<(VaultConfig, Vec<String>), String> {
+    let mut all: Vec<(String, String)> = Vec::with_capacity(src.endpoints.len());
+    for ep in &src.endpoints {
+        let n = norm_endpoint(ep)?;
+        if all.iter().any(|(a, _)| *a == n) {
+            return Err(format!("vaultkey: the source group names {n} twice"));
+        }
+        all.push((n, ep.clone()));
+    }
+    let mut gone_norm: Vec<String> = Vec::with_capacity(gone.len());
+    let mut gone_named: Vec<String> = Vec::with_capacity(gone.len());
+    for g in gone {
+        if g.trim().is_empty() {
+            return Err("vaultkey: source_gone holds an empty entry".into());
+        }
+        let n = norm_endpoint(g)?;
+        let Some((_, orig)) = all.iter().find(|(a, _)| *a == n) else {
+            return Err(format!(
+                "vaultkey: source_gone names {g}, which is not a member of the source group"
+            ));
+        };
+        if gone_norm.contains(&n) {
+            return Err(format!("vaultkey: source_gone names {n} twice"));
+        }
+        gone_norm.push(n);
+        gone_named.push(orig.clone());
+    }
+    if gone_named.is_empty() {
+        return Err("vaultkey: source_gone is empty".into());
+    }
+    let mut left = src.clone();
+    left.endpoints = all
+        .iter()
+        .filter(|(n, _)| !gone_norm.contains(n))
+        .map(|(_, orig)| orig.clone())
+        .collect();
+    if 2 * left.endpoints.len() <= src.endpoints.len() {
+        return Err(format!(
+            "vaultkey: {} of {} members left is not a majority of the source group",
+            left.endpoints.len(),
+            src.endpoints.len()
+        ));
+    }
+    let need = gone_threshold(src);
+    if left.endpoints.len() < need {
+        return Err(format!(
+            "vaultkey: {} members left, the group needs {need}",
+            left.endpoints.len()
+        ));
+    }
+    Ok((left, gone_named))
+}
+
+/// The number of members that must be left: the group's own threshold, never
+/// below 2.
+fn gone_threshold(src: &VaultConfig) -> usize {
+    src.threshold().max(2)
+}
+
+/// The target must be another group: none of its endpoints may be one of the
+/// source group's, gone members included. Checked before anything is dialled.
+fn refuse_shared_endpoints(src: &VaultConfig, dst: &VaultConfig) -> Result<(), String> {
+    let mut src_n = Vec::with_capacity(src.endpoints.len());
+    for ep in &src.endpoints {
+        src_n.push(norm_endpoint(ep)?);
+    }
+    for ep in &dst.endpoints {
+        let n = norm_endpoint(ep)?;
+        if src_n.contains(&n) {
+            return Err(format!(
+                "vaultkey: with members gone the target must be another group; {ep} is in the source group"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How a gone member answered `GetKeyInfo`: `true` means it has nothing.
+#[derive(Debug, PartialEq)]
+enum GoneAnswer {
+    Unreachable(String),
+    NotFound,
+    Stops(String),
+}
+
+impl GoneAnswer {
+    fn counts_as_empty(&self) -> bool {
+        matches!(self, GoneAnswer::Unreachable(_) | GoneAnswer::NotFound)
+    }
+    fn describe(&self) -> String {
+        match self {
+            GoneAnswer::Unreachable(e) => format!("unreachable: {e}"),
+            GoneAnswer::NotFound => "not found".into(),
+            GoneAnswer::Stops(e) => e.clone(),
+        }
+    }
+}
+
+/// Judge a gone member's answer to `GetKeyInfo`: a transport or attestation
+/// failure (`fetch` is `Err`) is unreachable; an attested "key not found" is
+/// nothing; anything else (the key, a tombstone, another error, an HTTP error,
+/// an echo from an old build, an undecodable body) stops the move.
+fn judge_gone(fetch: Result<(u16, Vec<u8>), String>, request: &[u8]) -> GoneAnswer {
+    let (status, body) = match fetch {
+        Err(e) => return GoneAnswer::Unreachable(e),
+        Ok(r) => r,
+    };
+    if !(200..300).contains(&status) {
+        return GoneAnswer::Stops(format!("answered HTTP {status}"));
+    }
+    if body.trim_ascii() == request {
+        return GoneAnswer::Stops("answered as a vault build without key info".into());
+    }
+    let vr: VaultResponse = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return GoneAnswer::Stops(format!("answered something undecodable: {e}")),
+    };
+    match vr.error {
+        None => GoneAnswer::Stops("holds the key".into()),
+        Some(m) if m == "key not found" => GoneAnswer::NotFound,
+        Some(m) if m.starts_with("key deleted") => GoneAnswer::Stops(format!("key deleted: {m}")),
+        Some(m) => GoneAnswer::Stops(format!("answered: {m}")),
+    }
+}
+
+/// Ask one gone member, once, whether it holds `handle`.
+fn ask_gone(
+    endpoint: &str,
+    handle: &str,
+    root_store: &RootCertStore,
+    policy: &RaTlsPolicy,
+) -> GoneAnswer {
+    let req = match serde_json::to_vec(&VaultRequest::GetKeyInfo { handle: handle.into() }) {
+        Ok(b) => b,
+        Err(e) => return GoneAnswer::Stops(format!("marshal request: {e}")),
+    };
+    let url = format!("https://{endpoint}/data");
+    let fetch = https_fetch("POST", &url, &[], Some(&req), root_store, Some(policy))
+        .map(|r| (r.status, r.body));
+    judge_gone(fetch, &req)
+}
+
+/// [`plan_renewal`] for a renewal whose source group has members gone: the
+/// policy and the key's shape are read from the members left (`left`, from
+/// [`split_gone`]) and carried to a target outside the source group. Every
+/// check runs before the target is asked to create anything.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_gone_move(
+    src: &VaultConfig,
+    left: &VaultConfig,
+    gone: &[String],
+    dst: &VaultConfig,
+    old_handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<Renewal, String> {
+    let need = gone_threshold(src);
+    if left.endpoints.len() < need {
+        return Err(format!(
+            "vaultkey: {} members left, the group needs {need}",
+            left.endpoints.len()
+        ));
+    }
+    refuse_shared_endpoints(src, dst)?;
+    enclave_os_common::enclave_log_info!(
+        "vaultkey: moving {} off a group with members gone: gone {:?}, left {:?}",
+        old_handle,
+        gone,
+        left.endpoints
+    );
+    let Some(target) = constellation_identity(dst, code_hash, app_id)? else {
+        return Err("vaultkey: the target vaults have no identity call; a move off a group with members gone needs it".into());
+    };
+    let Some(source) = constellation_identity(left, code_hash, app_id)? else {
+        return Err("vaultkey: the source vaults left have no identity call; a move off a group with members gone needs it".into());
+    };
+    if source.members.len() < need {
+        return Err(format!(
+            "vaultkey: {} distinct members left, the group needs {need}",
+            source.members.len()
+        ));
+    }
+    if let Some(m) = target.members.iter().find(|m| source.members.contains(m)) {
+        return Err(format!(
+            "vaultkey: with members gone the target must be another group; member {m} is in both"
+        ));
+    }
+    if source.billing_id != target.billing_id {
+        return Err("vaultkey: the source and target are under different billing; keys do not cross".into());
+    }
+    // The gone members are dialled under the source group's own trust (its CA
+    // roots and vault build), as every other source read.
+    let root_store = root_store_from_der(src.ca_roots_der.iter().cloned())
+        .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
+    let policy = build_ratls_policy(src, code_hash, app_id)?;
+    for ep in gone {
+        let answer = ask_gone(ep, old_handle, &root_store, &policy);
+        enclave_os_common::enclave_log_info!(
+            "vaultkey: gone member {} asked about {}: {} (counts as empty: {})",
+            ep,
+            old_handle,
+            answer.describe(),
+            answer.counts_as_empty()
+        );
+        if !answer.counts_as_empty() {
+            return Err(format!(
+                "vaultkey: {ep} was named gone but {}; the move is stopped",
+                answer.describe()
+            ));
+        }
+    }
+    let (policy, version) = read_current_policy(left, old_handle, code_hash, app_id)?;
+    let (key_type, exportable) = read_key_shape(left, old_handle, code_hash, app_id)?;
+    Ok(Renewal {
+        predecessor: Some(old_handle.to_string()),
+        policy: Some(policy),
+        policy_version: Some(version),
+        source_billing_id: Some(source.billing_id),
+        carried_exportable: Some(exportable),
+        carried_key_type: Some(key_type),
+    })
 }
 
 #[derive(Deserialize)]
@@ -1211,6 +1483,120 @@ mod creator_tests {
         )
         .unwrap();
         assert!(i.creator.is_some());
+    }
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+
+    fn group(eps: &[&str], threshold: usize) -> VaultConfig {
+        VaultConfig {
+            endpoints: eps.iter().map(|s| s.to_string()).collect(),
+            threshold,
+            mrenclave: [0u8; 32],
+            attestation_servers: vec![],
+            ca_roots_der: vec![],
+            oidc_issuer: String::new(),
+            acceptable_tcb_statuses: vec![],
+        }
+    }
+
+    fn err<T>(r: Result<T, String>) -> String {
+        match r {
+            Err(e) => e,
+            Ok(_) => panic!("expected an error"),
+        }
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn endpoints_have_one_spelling() {
+        assert_eq!(norm_endpoint(" A.Example:0443 ").unwrap(), "a.example:443");
+        assert_eq!(norm_endpoint("[2001:DB8::1]:54314").unwrap(), "[2001:db8::1]:54314");
+        assert!(norm_endpoint("a.example").is_err());
+        assert!(norm_endpoint(":443").is_err());
+        assert!(norm_endpoint("a.example:0").is_err());
+        assert!(norm_endpoint("a.example:70000").is_err());
+        assert!(norm_endpoint("a.example:x").is_err());
+        let dup = names(&["a.example:443", "a.example:0443"]);
+        assert!(refuse_duplicate_endpoints(&dup).unwrap_err().contains("more than once"));
+    }
+
+    #[test]
+    fn the_members_left_are_split_off() {
+        let g = group(&["lon:1", "par:1", "rbx:1", "mtl:1"], 2);
+        let (left, gone) = split_gone(&g, &names(&[" MTL:01 "])).unwrap();
+        assert_eq!(left.endpoints, names(&["lon:1", "par:1", "rbx:1"]));
+        assert_eq!(gone, names(&["mtl:1"]));
+        assert_eq!(left.threshold, 2);
+    }
+
+    #[test]
+    fn unknown_repeated_or_empty_entries_are_refused() {
+        let g = group(&["lon:1", "par:1", "rbx:1", "mtl:1"], 2);
+        assert!(err(split_gone(&g, &names(&["ams:1"]))).contains("not a member"));
+        assert!(err(split_gone(&g, &names(&["mtl:1", "MTL:1"]))).contains("twice"));
+        assert!(err(split_gone(&g, &names(&[" "]))).contains("empty entry"));
+        assert!(err(split_gone(&g, &[])).contains("empty"));
+        let twice = group(&["lon:1", "LON:1", "par:1"], 2);
+        assert!(err(split_gone(&twice, &names(&["par:1"]))).contains("names lon:1 twice"));
+    }
+
+    #[test]
+    fn the_members_left_must_be_a_majority_and_reach_the_threshold() {
+        // 2 of 4 is not a majority.
+        let g = group(&["lon:1", "par:1", "rbx:1", "mtl:1"], 2);
+        assert!(err(split_gone(&g, &names(&["mtl:1", "par:1"]))).contains("not a majority"));
+        // 2 of 3 is, at threshold 2.
+        let g3 = group(&["lon:1", "par:1", "mtl:1"], 2);
+        assert!(split_gone(&g3, &names(&["mtl:1"])).is_ok());
+        // A threshold of 3 needs 3 left.
+        let g4 = group(&["lon:1", "par:1", "rbx:1", "mtl:1"], 3);
+        assert!(split_gone(&g4, &names(&["mtl:1"])).is_ok());
+        let g5 = group(&["a:1", "b:1", "c:1", "d:1", "e:1"], 4);
+        assert!(err(split_gone(&g5, &names(&["a:1", "b:1"]))).contains("needs 4"));
+        // Never below 2, whatever the group says.
+        let g1 = group(&["a:1", "b:1", "c:1"], 1);
+        assert_eq!(gone_threshold(&g1), 2);
+        let g0 = group(&["a:1", "b:1", "c:1"], 0);
+        assert_eq!(gone_threshold(&g0), 2);
+    }
+
+    #[test]
+    fn the_target_must_be_another_group() {
+        let src = group(&["lon:54309", "par:54309", "mtl:54309"], 2);
+        let other = group(&["lon:54314", "par:54314", "mtl:54314"], 2);
+        assert!(refuse_shared_endpoints(&src, &other).is_ok());
+        // A gone member's endpoint counts too.
+        let back = group(&["lon:54314", "MTL:54309"], 2);
+        assert!(refuse_shared_endpoints(&src, &back).unwrap_err().contains("another group"));
+        let same = src.clone();
+        assert!(refuse_shared_endpoints(&src, &same).is_err());
+    }
+
+    #[test]
+    fn only_unreachable_or_not_found_counts_as_empty() {
+        let req = br#"{"GetKeyInfo":{"handle":"h"}}"#.to_vec();
+        let ans = |r: Result<(u16, Vec<u8>), String>| judge_gone(r, &req);
+        assert_eq!(ans(Err("connect refused".into())), GoneAnswer::Unreachable("connect refused".into()));
+        assert_eq!(ans(Ok((200, br#"{"Error":"key not found"}"#.to_vec()))), GoneAnswer::NotFound);
+        for (status, body) in [
+            (200u16, r#"{"KeyInfo":{"key_type":"Aes256","exportable":true}}"#),
+            (200, r#"{"Error":"key deleted at 1 (x); successor y; the handle is reusable after 2"}"#),
+            (200, r#"{"Error":"access denied"}"#),
+            (200, r#"{"Error":"key not found (soon)"}"#),
+            (200, "not json"),
+            (500, r#"{"Error":"key not found"}"#),
+        ] {
+            let a = ans(Ok((status, body.as_bytes().to_vec())));
+            assert!(!a.counts_as_empty(), "{status} {body}: {a:?}");
+        }
+        // An old build that echoes the request does not count as empty.
+        assert!(!ans(Ok((200, req.clone()))).counts_as_empty());
     }
 }
 
