@@ -63,8 +63,8 @@ cat build/mrenclave.txt
 | GCC | 13.3.0 | Ubuntu 24.04 default |
 | Binutils/ld | 2.42 | Ubuntu 24.04 default |
 | cmake | 3.28.x | Ubuntu 24.04 default |
-| Intel SGX SDK | 2.29.100.1 | Pinned in Dockerfile |
-| Teaclave SGX SDK | privasys-v0.4.0 | Pinned in `Cargo.lock` |
+| Intel SGX SDK | 2.31.100.1 | Pinned in Dockerfile (URL + SHA-256) |
+| Teaclave SGX SDK | privasys-v0.6.0 | Pinned in `Cargo.lock` |
 | All Cargo deps | exact versions | `Cargo.lock` (committed) |
 
 ### Deterministic Settings

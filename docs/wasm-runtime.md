@@ -32,7 +32,7 @@ access enclave memory, other apps' data, or the enclave's private keys.
 
 Enclave OS uses [Wasmtime](https://wasmtime.dev/) as the WASM runtime,
 specifically a [Privasys fork](https://github.com/Privasys/wasmtime), pinned
-by release tag (`privasys-v0.3.0` = upstream v48.0.2 plus one SGX commit, see
+by release tag (`privasys-v0.4.0` = upstream v51.0.1 plus one SGX commit, see
 [wasmtime-fork.md](wasmtime-fork.md)).
 
 ### Why Wasmtime?
@@ -467,7 +467,7 @@ wasmtime's frames are never switched out from under another guest call.
 Fiber stacks live on the enclave heap. The SGX runtime only accepts an
 exception (such as the `CPUID` the enclave emulates) raised on a stack it
 knows, so every fiber stack is registered with it
-(`sgx_register_alt_stack`, Privasys Teaclave SDK `privasys-v0.5.0`).
+(`sgx_register_alt_stack`, Privasys Teaclave SDK `privasys-v0.5.0` and later).
 
 ### Memory Limits
 

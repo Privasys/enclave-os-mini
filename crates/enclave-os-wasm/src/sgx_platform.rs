@@ -353,6 +353,12 @@ pub unsafe extern "C" fn wasmtime_munmap(ptr: *mut u8, size: usize) -> i32 {
 /// the enclave crashing on the first call.
 #[no_mangle]
 pub unsafe extern "C" fn wasmtime_mprotect(ptr: *mut u8, size: usize, prot_flags: u32) -> i32 {
+    // No access (prot 0, wasmtime's `make_inaccessible`) cannot be enforced:
+    // enclave pages stay readable. Fail, so nothing relies on a guard that
+    // does not exist.
+    if prot_flags == 0 {
+        return -1;
+    }
     if prot_flags & PROT_EXEC != 0 && !is_code_pool_allocation(ptr, size) {
         enclave_os_common::enclave_log_info!(
             "[sgx_platform] mprotect: refusing to make {:p} ({} KiB) executable: \
@@ -477,13 +483,18 @@ pub extern "C" fn wasmtime_deinit_traps() {
 
 /// Memory image support — disabled.
 #[no_mangle]
-pub extern "C" fn wasmtime_memory_image_new(
+pub unsafe extern "C" fn wasmtime_memory_image_new(
     _ptr: *const u8,
     _len: usize,
-    _ret: *mut *mut u8,
+    ret: *mut *mut u8,
 ) -> i32 {
-    // Memory images not supported in SGX
-    -1
+    // Not supported in SGX: the C API's "no image" is 0 with NULL stored
+    // (an error return is treated as fatal by wasmtime).
+    if !ret.is_null() {
+        // SAFETY: wasmtime passes a valid out-pointer.
+        unsafe { *ret = core::ptr::null_mut() };
+    }
+    0
 }
 
 /// Map a memory image into the given range — disabled.

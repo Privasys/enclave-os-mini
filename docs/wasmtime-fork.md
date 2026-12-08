@@ -6,18 +6,20 @@ on the [Privasys fork of wasmtime](https://github.com/Privasys/wasmtime),
 pinned by release **tag** (not a moving branch):
 
 ```toml
-wasmtime = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.3.0", ... }
-wasmtime-internal-fiber = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.3.0", features = ["std"] }
+wasmtime = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.0", ... }
+wasmtime-internal-fiber = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.0", features = ["std"] }
 ```
 
-- **`privasys-v0.3.0`** = upstream **v48.0.2** + a single squashed
+- **`privasys-v0.4.0`** = upstream **v51.0.1** + a single squashed
   Teaclave/SGX port commit on top (the `sgx` branch head).
 - The full rationale for every change lives in
   [`SGX_FORK.md`](https://github.com/Privasys/wasmtime/blob/sgx/SGX_FORK.md)
   in the fork. In short: route `target_vendor = "teaclave"` to
   `sys::custom`, de-activate the subsystems that assume a full POSIX
-  environment (perfmap, `std::process::abort`, the `.cwasm` ISA-flags /
-  OS-triple compatibility checks, `avxvnni` host detection), and route the
+  environment (perfmap, `std::process::abort`, `avxvnni` host detection),
+  accept only the AOT compilers' linux/unknown OS triple, run the `.cwasm`
+  ISA-flags check against the enclave's CPU features (the AOT tools pin
+  an x86-64-v3 target), and route the
   fiber crate to its heap-backed `nostd` backend (`cfg(unix)` is true under
   Teaclave, and the Unix backend needs `mmap`). Every change is gated
   behind `#[cfg(target_vendor = "teaclave")]`, so non-SGX builds are
@@ -44,7 +46,7 @@ things are specific to SGX:
   entry refuses an exception whose stack pointer is outside the thread
   stack and marks the enclave crashed. The enclave's CPUID emulation is
   such an exception, so each fiber stack is declared with
-  `sgx_register_alt_stack` (Privasys Teaclave SDK `privasys-v0.5.0`).
+  `sgx_register_alt_stack` (Privasys Teaclave SDK `privasys-v0.5.0` and later).
 - **Wasm traps are not exceptions.** With `signals_based_traps(false)`,
   Cranelift compiles traps as calls into the runtime, so a trap on a fiber
   never goes through the exception path.

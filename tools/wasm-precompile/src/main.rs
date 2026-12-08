@@ -46,6 +46,25 @@ fn enclave_compatible_config() -> Config {
     // ── No CoW / no disk-backed images ─────────────────────────
     config.memory_init_cow(false);
 
+    // ── Fixed CPU target (x86-64-v3) ───────────────────────────
+    // Compile for a fixed feature set every SGX host of the fleet has,
+    // not for the build machine's CPU: the enclave refuses a module that
+    // needs a CPU feature it cannot confirm (wasmtime ISA-flags check).
+    // MUST stay a subset of what the enclave's CPU-feature cache reports.
+    config
+        .target("x86_64-unknown-linux-gnu")
+        .expect("x86_64-unknown-linux-gnu is a supported target");
+    for flag in [
+        "has_cmpxchg16b", "has_sse3", "has_ssse3", "has_sse41", "has_sse42",
+        "has_popcnt", "has_avx", "has_avx2", "has_fma", "has_bmi1", "has_bmi2",
+        "has_lzcnt",
+    ] {
+        // SAFETY: only enables x86-64-v3 ISA flags, all present on the hosts.
+        unsafe {
+            config.cranelift_flag_enable(flag);
+        }
+    }
+
     // ── SGX codegen (MUST match engine.rs) ─────────────────────
     // No host `.eh_frame` unwind tables (the enclave's host unwinder is a
     // no-op), and explicit (PC-based) bounds checks so every wasm trap is an

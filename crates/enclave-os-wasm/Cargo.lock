@@ -41,7 +41,7 @@ checksum = "965c2d33e53cb6b267e148a4cb0760bc01f4904c1cd4bb4002a085bb016d1490"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
  "synstructure",
 ]
 
@@ -53,7 +53,7 @@ checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -64,7 +64,7 @@ checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -72,6 +72,29 @@ name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+]
 
 [[package]]
 name = "base16ct"
@@ -119,6 +142,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1dce859f0832a7d088c4f1119888ab94ef4b5d6795d1ce05afb7fe159d79f98"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -156,6 +181,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -190,8 +224,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.135.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "0.138.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -199,8 +233,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.135.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "0.138.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "serde",
  "serde_derive",
@@ -209,8 +243,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-entity"
-version = "0.135.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "0.138.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -305,8 +339,14 @@ checksum = "97369cbbc041bc366949bc74d34658d6cda5621039731c6310521892a3a20ae0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
@@ -437,7 +477,7 @@ dependencies = [
  "enclave-os-egress",
  "enclave-os-fido2",
  "enclave-os-kvstore",
- "getrandom",
+ "getrandom 0.2.17",
  "p256",
  "ring",
  "serde",
@@ -468,7 +508,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -492,6 +532,12 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "fs_extra"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "futures"
@@ -577,6 +623,17 @@ dependencies = [
  "cfg-if",
  "libc",
  "wasi",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi",
 ]
 
 [[package]]
@@ -676,6 +733,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -689,9 +756,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libc"
-version = "0.2.186"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
@@ -784,9 +851,9 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.39.1"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "memchr",
 ]
@@ -835,6 +902,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "postcard"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -872,8 +945,8 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -883,12 +956,12 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -901,12 +974,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-efi"
+version = "7.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
 name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 dependencies = [
- "getrandom",
+ "getrandom 0.2.17",
 ]
 
 [[package]]
@@ -940,7 +1019,7 @@ checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
 dependencies = [
  "cc",
  "cfg-if",
- "getrandom",
+ "getrandom 0.2.17",
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
@@ -971,7 +1050,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -980,8 +1059,8 @@ version = "0.23.43"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -1003,6 +1082,7 @@ version = "0.103.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -1059,7 +1139,7 @@ checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1151,6 +1231,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syn"
+version = "3.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
 name = "synstructure"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1158,7 +1249,7 @@ checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1193,7 +1284,7 @@ checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1204,7 +1295,7 @@ checksum = "ebc4ee7f67670e9b64d05fa4253e753e016c6c95ff35b89b7941d6b856dec1d5"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1270,9 +1361,9 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasm-encoder"
-version = "0.254.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09480d646178e5fdd12bb06e812d0af9a3a191dbc9cd697fdc86687beade7393"
+checksum = "0b883a26aea02eaabe2d2c3fba7eb039ef5cdcb5d5201ae5551e73d5e251a81f"
 dependencies = [
  "leb128fmt",
  "wasmparser",
@@ -1280,9 +1371,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-metadata"
-version = "0.254.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b01df5f3b4ca7881e843f3bc0fb8a3905d79c68692250dcb8e33e698705ccdb6"
+checksum = "8997a297f42413bee775d73a750def062ee1ec4a6d904703cb08046c0296774d"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -1292,9 +1383,9 @@ dependencies = [
 
 [[package]]
 name = "wasmparser"
-version = "0.254.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5769a29f799fbab136aaf65b4fe5384cd7d93fe6fc9ba0dcb6c8382a1f16e27"
+checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
 dependencies = [
  "bitflags",
  "hashbrown",
@@ -1305,8 +1396,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -1315,6 +1406,7 @@ dependencies = [
  "cc",
  "encoding_rs",
  "futures",
+ "indexmap",
  "libc",
  "log",
  "mach2",
@@ -1344,8 +1436,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -1362,7 +1454,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_derive",
- "sha2",
  "smallvec",
  "target-lexicon",
  "wasmparser",
@@ -1372,13 +1463,13 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "anyhow",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
  "wasmtime-internal-component-util",
  "wasmtime-internal-wit-bindgen",
  "wit-parser",
@@ -1386,13 +1477,13 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "hashbrown",
  "libm",
@@ -1401,8 +1492,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "cc",
  "libc",
@@ -1414,8 +1505,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -1423,8 +1514,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -1433,8 +1524,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "log",
  "object",
@@ -1443,18 +1534,18 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "48.0.2"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.3.0#5c8b2fecfa10aed2f01247d4984405c2d2f3a787"
+version = "51.0.1"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
 dependencies = [
  "anyhow",
  "bitflags",
@@ -1572,9 +1663,9 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wit-component"
-version = "0.254.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0e65bb94c369b3c4741ce3d1d2704b1fec93db7c540df0e521a097e7ceeb5be"
+checksum = "4189bd180353b942b788715519dff886517b540e648c6f6e5129f57429945bf7"
 dependencies = [
  "anyhow",
  "bitflags",
@@ -1591,9 +1682,9 @@ dependencies = [
 
 [[package]]
 name = "wit-parser"
-version = "0.254.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1655131e4f7d3f0cb141f6eca71315ca40eff0f3d4de7cff0a82bacedd8c89b4"
+checksum = "874d6ce9db4261cb66980ab14f3da066b24292497b6f46f988c0d1b9b27913f3"
 dependencies = [
  "anyhow",
  "hashbrown",
@@ -1652,7 +1743,7 @@ checksum = "70e3cd084b1788766f53af483dd21f93881ff30d7320490ec3ef7526d203bad4"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]

@@ -43,11 +43,12 @@ It supplies:
 
 Enclave OS uses a [Privasys fork](https://github.com/privasys/teaclave-sgx-sdk)
 of the Teaclave SGX SDK, maintained on the `main` branch and pinned by
-release tag (`privasys-v0.5.0`).  The fork tracks upstream with the
+release tag (`privasys-v0.6.0`).  The fork tracks upstream with the
 following patches:
 
 - **Rust nightly-2026-06-21** support (updated target JSON, sysroot build)
-- **SGX SDK 2.29** compatibility
+- **Intel SGX SDK 2.31**: `sgx_tcrypto` is Intel's 2.31 code (Cryptography
+  Primitives Library 2.3); tlibc uses Intel's open-source string and math
 - Fixes for `target-pointer-width` and `target-c-int-width` types in the
   `x86_64-unknown-linux-sgx.json` target specification
 - **Alternate stacks** (`sgx_register_alt_stack`): the exception path

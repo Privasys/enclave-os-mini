@@ -57,7 +57,10 @@ struct Cli {
 /// On mismatch, review the new default set against `build_engine_config`
 /// (and the runtime `WasmEngine::new()`), then re-freeze this constant as a
 /// deliberate decision.
-const WASM_FEATURE_BITS: u64 = 0x0000_000c_010b_fcff;
+///
+/// wasmtime 51 (privasys-v0.4.0): re-frozen with `wide_arithmetic` (bit 26),
+/// now on by default: 128-bit integer add/sub/mul, Cranelift codegen only.
+const WASM_FEATURE_BITS: u64 = 0x0000_000c_050b_fcff;
 
 /// Fail closed if the pinned wasmtime's enabled-proposal set drifted.
 fn verify_frozen_features(engine: &Engine) -> Result<(), String> {
@@ -103,6 +106,25 @@ fn build_engine_config() -> Config {
 
     // ── No CoW / no disk-backed images ─────────────────────────
     config.memory_init_cow(false);
+
+    // ── Fixed CPU target (x86-64-v3) ───────────────────────────
+    // Compile for a fixed feature set every SGX host of the fleet has,
+    // not for the build machine's CPU: the enclave refuses a module that
+    // needs a CPU feature it cannot confirm (wasmtime ISA-flags check).
+    // MUST stay a subset of what the enclave's CPU-feature cache reports.
+    config
+        .target("x86_64-unknown-linux-gnu")
+        .expect("x86_64-unknown-linux-gnu is a supported target");
+    for flag in [
+        "has_cmpxchg16b", "has_sse3", "has_ssse3", "has_sse41", "has_sse42",
+        "has_popcnt", "has_avx", "has_avx2", "has_fma", "has_bmi1", "has_bmi2",
+        "has_lzcnt",
+    ] {
+        // SAFETY: only enables x86-64-v3 ISA flags, all present on the hosts.
+        unsafe {
+            config.cranelift_flag_enable(flag);
+        }
+    }
 
     // ── Optimization level ─────────────────────────────────────
     // Use Speed for AOT — compilation time is not a concern on the
