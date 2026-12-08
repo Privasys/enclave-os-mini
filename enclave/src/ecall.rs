@@ -513,6 +513,12 @@ pub fn finalize_and_run(_config: &EnclaveConfig, sealed_cfg: &SealedConfig) -> i
 /// For fully custom module registration, disable this feature
 /// (`default-features = false`) and provide your own `ecall_run` in an
 /// external composition crate.
+///
+/// Concurrency: this one ecall serves everything (every connection's TLS,
+/// every module) on one TCS. AWS-LC's locks (enclave/src/awslc_libc_shim.c)
+/// were stress-tested on that design only: adding an ecall that does TLS or
+/// crypto, raising TCSNum, or spawning a thread needs the multi-TCS AWS-LC
+/// stress first (post-quantum plan, B3).
 #[cfg(feature = "default-ecall")]
 #[no_mangle]
 pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
@@ -957,6 +963,11 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
 //  ecall_shutdown – graceful stop
 // ==========================================================================
 
+/// Runs on the second TCS while ecall_run may still hold the first. It only
+/// signals the stop and drops the ingress server under the state mutex, which
+/// the event loop holds whenever it uses that server, so AWS-LC objects are
+/// freed one thread at a time. Doing more here (TLS, crypto, randomness)
+/// needs the multi-TCS AWS-LC stress first (post-quantum plan, B3).
 #[no_mangle]
 pub extern "C" fn ecall_shutdown() -> i32 {
     enclave_log_info!("Enclave shutting down");

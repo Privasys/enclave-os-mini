@@ -4,6 +4,11 @@
     <ISVSVN>0</ISVSVN>
     <StackMaxSize>0x100000</StackMaxSize>
     <HeapMaxSize>0x4000000</HeapMaxSize>
+    <!-- One TCS serves ecall_run (the whole event loop, TLS included); the
+         second only lets ecall_shutdown in. AWS-LC's locks (enclave/src/
+         awslc_libc_shim.c) were stress-tested on that design only: raising
+         TCSNum, adding an ecall that does TLS or crypto, or spawning a thread
+         needs the multi-TCS AWS-LC stress first (post-quantum plan, B3). -->
     <TCSNum>2</TCSNum>
     <TCSPolicy>1</TCSPolicy>
     <!-- 0 = debug enabled, 1 = debug disabled -->

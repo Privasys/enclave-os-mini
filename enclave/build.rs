@@ -51,6 +51,8 @@ fn main() {
         let mut build = cc::Build::new();
         build
             .file(&shim_c)
+            // libc symbols AWS-LC needs (glibc ABI), see the file's header.
+            .file("src/awslc_libc_shim.c")
             // Same enclave flags used for EDL stubs — tlibc replaces the
             // system C library inside SGX.
             .flag("-ffreestanding")
@@ -70,6 +72,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}/lib64", sgx_sdk);
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/getrandom_shim.c");
+    println!("cargo:rerun-if-changed=src/awslc_libc_shim.c");
     println!("cargo:rerun-if-env-changed=ENCLAVE_EDL_DIR");
     println!("cargo:rerun-if-env-changed=SGX_SDK_PATH");
     println!("cargo:rerun-if-env-changed=TEACLAVE_SGX_SDK");

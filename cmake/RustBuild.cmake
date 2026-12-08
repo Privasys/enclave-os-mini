@@ -108,6 +108,13 @@ function(rust_build_enclave CRATE_DIR OUTPUT_NAME FEATURES)
             "CC=${CMAKE_C_COMPILER}"
             "CXX=${CMAKE_CXX_COMPILER}"
             "RUSTFLAGS=${_ENCLAVE_RUSTFLAGS}"
+            # AWS-LC (aws-lc-sys) inside SGX, plan B3: jitter entropy is
+            # compiled out (seed comes from getrandom -> sgx_read_rand, see
+            # enclave/src/getrandom_shim.c), and no C constructor runs CPUID
+            # before Mini's CPUID handler is registered (AWS-LC initialises
+            # on first use instead).
+            "AWS_LC_SYS_NO_JITTER_ENTROPY=1"
+            "AWS_LC_SYS_CFLAGS=-DBORINGSSL_NO_STATIC_INITIALIZER"
             ${CARGO_EXECUTABLE} build
                 ${CARGO_BUILD_TYPE}
                 -Zjson-target-spec

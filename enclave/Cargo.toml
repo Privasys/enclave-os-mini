@@ -68,7 +68,7 @@ sgx_crypto = { git = "https://github.com/Privasys/teaclave-sgx-sdk", tag = "priv
 
 # Lightweight TLS: upstream rustls (RA-TLS v2 needs only the RFC 8446 exporter).
 # In SGX we use ring for crypto (it has SGX support via teaclave).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 # ring for low-level crypto (AEAD, key generation)
 ring = "0.17"
 # getrandom 0.2 (pulled by ring) selects its Linux backend on the Teaclave
