@@ -1851,7 +1851,17 @@ impl EnclaveModule for WasmModule {
             let max_fuel = load.max_fuel.unwrap_or(DEFAULT_MAX_FUEL);
             let mcp_enabled = load.mcp_enabled.unwrap_or(true);
 
-            let app_id = parse_app_id(load.app_id.as_deref());
+            // Every load names its app: the app id is stamped at OID 4.1 on the
+            // app's leaf, and gateways and vault keys bind to it. A load
+            // without one would serve a leaf with no app identity.
+            let app_id = match require_app_id(load.app_id.as_deref()) {
+                Ok(id) => Some(id),
+                Err(message) => {
+                    return Some(Response::Data(serialize_or_error(
+                        &WasmManagementResult::Error { message: String::from(message) },
+                    )));
+                }
+            };
 
             // Vault-backed key (Part 2): the enclave owns the key end-to-end. The
             // platform supplies only the opt-in flag + where the directory lives;
@@ -2315,11 +2325,18 @@ impl EnclaveModule for WasmModule {
 //  Helpers
 // ---------------------------------------------------------------------------
 
-/// Build an [`AppIdentity`] from persisted metadata for CertStore registration.
+/// The app id a `wasm_load` must carry: a UUID (with or without hyphens) of
+/// exactly 16 bytes. A load without a well-formed one is refused.
+fn require_app_id(s: Option<&str>) -> Result<[u8; 16], &'static str> {
+    match s {
+        None => Err("wasm_load requires app_id"),
+        Some(v) if v.trim().is_empty() => Err("wasm_load requires app_id"),
+        Some(_) => parse_app_id(s).ok_or("wasm_load app_id must be a 16-byte UUID"),
+    }
+}
+
 /// Parse a UUID string (with or without hyphens) into its raw 16 bytes for the
-/// OID 4.1 app-id extension. Returns `None` for empty or malformed input, which
-/// leaves the app in MR_ENCLAVE shape (the back-compat default before the
-/// platform starts sending `app_id`). See the MR_APP / promote-step-up design.
+/// OID 4.1 app-id extension. Returns `None` for empty or malformed input.
 fn parse_app_id(s: Option<&str>) -> Option<[u8; 16]> {
     let bytes = hex_decode(&s?.replace('-', ""))?;
     if bytes.len() != 16 {
@@ -2350,6 +2367,7 @@ fn parse_dependencies(b64: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Build an [`AppIdentity`] from persisted metadata for CertStore registration.
 fn build_app_identity(meta: &AppMeta) -> AppIdentity {
     let mut config = vec![
         ConfigEntry {
@@ -2952,4 +2970,30 @@ fn base64_url_decode(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod app_id_tests {
+    use super::require_app_id;
+
+    #[test]
+    fn a_load_without_an_app_id_is_refused() {
+        assert_eq!(require_app_id(None), Err("wasm_load requires app_id"));
+        assert_eq!(require_app_id(Some("")), Err("wasm_load requires app_id"));
+        assert_eq!(require_app_id(Some("   ")), Err("wasm_load requires app_id"));
+    }
+
+    #[test]
+    fn a_malformed_app_id_is_refused() {
+        for bad in ["not-a-uuid", "82cb3965", "82cb3965811d4ad298cac29e4837fd4", "82cb3965811d4ad298cac29e4837fd45ff", "zzcb3965811d4ad298cac29e4837fd45"] {
+            assert_eq!(require_app_id(Some(bad)), Err("wasm_load app_id must be a 16-byte UUID"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_uuid_with_or_without_hyphens_is_accepted() {
+        let want = [0x82, 0xcb, 0x39, 0x65, 0x81, 0x1d, 0x4a, 0xd2, 0x98, 0xca, 0xc2, 0x9e, 0x48, 0x37, 0xfd, 0x45];
+        assert_eq!(require_app_id(Some("82cb3965-811d-4ad2-98ca-c29e4837fd45")), Ok(want));
+        assert_eq!(require_app_id(Some("82cb3965811d4ad298cac29e4837fd45")), Ok(want));
+    }
 }

@@ -1,7 +1,7 @@
 // Copyright (c) Privasys. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
-//! App approval vectors (wire formats §16, Security's conditions §16.4): the
+//! App approval vectors (wire formats §16): the
 //! approval text with no vault members, for an app operation, written from the
 //! vault's own text builder to `testdata/app_approval_vectors.json` and replayed.
 //! The runtime (`enclave-os-virtual/internal/apppolicy`), Drive, privasys.id and

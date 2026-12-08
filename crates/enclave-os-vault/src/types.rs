@@ -965,7 +965,7 @@ pub enum Condition {
     Approvals {
         from: Vec<PrincipalRef>,
         min_distinct: u32,
-        /// Reserved for proofs a caller can also present (plan phase 3).
+        /// Reserved for a later proof that the approvers differ from the proposer.
         /// Must be `false`.
         distinct_from_proposer: bool,
     },
