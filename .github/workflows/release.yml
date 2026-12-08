@@ -118,8 +118,11 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # Release builds pull :latest, so only main and release tags may
+          # move it. A dispatch on any other branch pushes :sha only, and
+          # cannot change the toolchain behind main's releases.
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
             type=sha
 
       - uses: docker/build-push-action@v7
