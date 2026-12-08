@@ -65,6 +65,12 @@ jobs:
             exit 1
           fi
 
+      # The getrandom shim must keep answering the getrandom crate's probe with
+      # anything but ENOSYS or EPERM, or the crate switches to its /dev/urandom
+      # fallback for good; and its fallback stubs must abort (plan B3).
+      - name: Enclave C shims (getrandom probe, aborting stubs)
+        run: bash tests/shims/run.sh
+
   crates:
     name: crate ${{ matrix.crate }}
     runs-on: ubuntu-24.04
