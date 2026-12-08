@@ -386,8 +386,11 @@ type WasmtimeTrapHandler =
 /// wasmtime's trap handler, stored at `wasmtime_init_traps` time.
 static WASMTIME_TRAP_HANDLER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 
-/// Faulting pc/fp stashed by the VEH for [`wasm_trap_trampoline`]. SGX runs one
-/// thread per TCS, so plain statics are sufficient (no cross-thread race).
+/// Faulting pc/fp stashed by the VEH for [`wasm_trap_trampoline`]. These, like
+/// the TRAP_TLS slots, are process-wide statics shared by every TCS, not
+/// per-thread: they are safe only because one TCS runs wasm (ecall_run's event
+/// loop; see config/enclave.config.xml next to TCSNum). Running wasm on a
+/// second TCS needs per-TCS storage here first.
 static TRAP_PC: AtomicUsize = AtomicUsize::new(0);
 static TRAP_FP: AtomicUsize = AtomicUsize::new(0);
 

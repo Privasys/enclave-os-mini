@@ -33,9 +33,9 @@ static inline void cpu_relax(void) { __builtin_ia32_pause(); }
 
 /* Concurrency: the enclave serves everything on one thread (ecall_run's event
  * loop; ecall_shutdown only drops the ingress server under the state mutex).
- * These locks were stress-tested on SGX hardware on that design (plan B3).
+ * These locks were stress-tested on SGX hardware on that design.
  * Raising TCSNum, adding an ecall that does TLS or crypto, or spawning a
- * thread needs the multi-TCS AWS-LC stress first (plan B3). */
+ * thread needs a multi-TCS stress test of these locks first. */
 
 /* ---- pthread_once: glibc int, 0 = not run, 1 = running, 2 = done ---- */
 int pthread_once(int *once, void (*fn)(void)) {

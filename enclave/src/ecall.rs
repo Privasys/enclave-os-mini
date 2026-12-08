@@ -518,7 +518,9 @@ pub fn finalize_and_run(_config: &EnclaveConfig, sealed_cfg: &SealedConfig) -> i
 /// every module) on one TCS. AWS-LC's locks (enclave/src/awslc_libc_shim.c)
 /// were stress-tested on that design only: adding an ecall that does TLS or
 /// crypto, raising TCSNum, or spawning a thread needs the multi-TCS AWS-LC
-/// stress first (post-quantum plan, B3).
+/// stress first. A second reason: wasmtime's trap
+/// statics (TRAP_PC/TRAP_FP, TRAP_TLS in enclave-os-wasm sgx_platform.rs) are
+/// shared by every TCS, so wasm must keep running on this one TCS only.
 #[cfg(feature = "default-ecall")]
 #[no_mangle]
 pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
@@ -967,7 +969,7 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
 /// signals the stop and drops the ingress server under the state mutex, which
 /// the event loop holds whenever it uses that server, so AWS-LC objects are
 /// freed one thread at a time. Doing more here (TLS, crypto, randomness)
-/// needs the multi-TCS AWS-LC stress first (post-quantum plan, B3).
+/// needs a multi-TCS stress test of AWS-LC's locks (once, mutex, rwlock) first.
 #[no_mangle]
 pub extern "C" fn ecall_shutdown() -> i32 {
     enclave_log_info!("Enclave shutting down");

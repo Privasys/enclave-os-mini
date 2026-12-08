@@ -8,7 +8,10 @@
          second only lets ecall_shutdown in. AWS-LC's locks (enclave/src/
          awslc_libc_shim.c) were stress-tested on that design only: raising
          TCSNum, adding an ecall that does TLS or crypto, or spawning a thread
-         needs the multi-TCS AWS-LC stress first (post-quantum plan, B3). -->
+         needs a multi-TCS stress test of AWS-LC's locks (once, mutex, rwlock) first.
+         Second reason: wasmtime's trap statics (TRAP_PC/TRAP_FP and the TRAP_TLS
+         slots in crates/enclave-os-wasm/src/sgx_platform.rs) are shared by
+         every TCS, so wasm may run on one TCS only. -->
     <TCSNum>2</TCSNum>
     <TCSPolicy>1</TCSPolicy>
     <!-- 0 = debug enabled, 1 = debug disabled -->

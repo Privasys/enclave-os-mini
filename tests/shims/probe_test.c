@@ -5,7 +5,7 @@
  * Host test for enclave/src/getrandom_shim.c, run by tests/shims/run.sh.
  * The shim is compiled for the host against a fake sgx_read_rand.
  *
- * What it pins (plan B3, Security's conditions):
+ * What it pins:
  *   - the getrandom crate's one-time probe (a zero-length request) never gets
  *     ENOSYS or EPERM, so the crate stays on the syscall and never selects its
  *     /dev/urandom fallback;
