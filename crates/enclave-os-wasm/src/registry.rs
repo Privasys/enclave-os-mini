@@ -76,6 +76,63 @@ const VAULTWRAP_TABLE: &[u8] = b"vaultwrap";
 /// make a collision practically impossible.
 const CONFIGURED_MARKER_KEY: &[u8] = b"__privasys.config_complete.v1";
 
+/// The runtime's own KV table for an app: encrypted under the app's DEK like
+/// the app's data, but a different table from the guest's `app:<name>`. The
+/// guest's KV and filesystem are bound to `app:<name>` (wasi AppContext) and
+/// can name no other table, so nothing here is visible to, or writable by, the
+/// app's own code. Every guest table starts with "app:", this one with "rt:".
+pub(crate) fn runtime_table(app_name: &str) -> String {
+    format!("rt:{}", app_name)
+}
+
+/// The key, in the runtime table, of the app's lasting direct-TLS branch (from
+/// which enclave-os-direct derives the ACME account key).
+const ACME_BRANCH_KEY: &[u8] = b"acme.direct_branch.v1";
+
+/// What the stored branch decides, separated from the KV so it can be tested.
+/// A stored value of the wrong length is refused rather than replaced: only
+/// a host that tampered with the store can produce one.
+fn decide_branch(stored: Option<Vec<u8>>, derived: [u8; 32]) -> Result<([u8; 32], bool), String> {
+    match stored {
+        Some(v) => {
+            let b: [u8; 32] = v
+                .as_slice()
+                .try_into()
+                .map_err(|_| "direct: the stored ACME branch is malformed".to_string())?;
+            Ok((b, false))
+        }
+        None => Ok((derived, true)),
+    }
+}
+
+/// The app's lasting ACME account branch. Stored once, in the runtime table
+/// under the DEK, so it rides every renewal, rotation and move with the DEK
+/// (rotations re-wrap the same DEK), and an adopter's CAA accounturi pin
+/// holds. When none is stored (the first load, or the first load with this
+/// rule for an existing app), the branch derived from today's KEK is stored,
+/// so the account in use now becomes the lasting one. A lost DEK finds
+/// nothing (the KV keys are HMACs under the DEK) and starts a new account,
+/// along with the app's data. A value that does not decrypt is a host that
+/// tampered with the store: the load fails rather than replace the account.
+fn lasting_direct_branch(
+    dek: &[u8; AEAD_KEY_SIZE],
+    app_name: &str,
+    derived: [u8; 32],
+) -> Result<[u8; 32], String> {
+    let table = runtime_table(app_name);
+    let store = enclave_os_kvstore::SealedKvStore::from_master_key_with_table(*dek, table.as_bytes());
+    let stored = store
+        .get(ACME_BRANCH_KEY)
+        .map_err(|e| format!("direct: read the stored ACME branch: {e}"))?;
+    let (branch, store_it) = decide_branch(stored, derived)?;
+    if store_it {
+        store
+            .put(ACME_BRANCH_KEY, &branch)
+            .map_err(|e| format!("direct: store the ACME branch: {e}"))?;
+    }
+    Ok(branch)
+}
+
 /// Write the configured marker into the app's DEK-encrypted KV (best-effort:
 /// the sealed AppMeta remains the primary record for same-MRENCLAVE restarts).
 fn write_configured_marker(
@@ -351,9 +408,9 @@ fn rotate_vault_backed_key(
         check_renewed(&old_kek, &new_kek, old_handle, new_handle)?;
     }
 
-    // The new generation's direct-TLS branch (see resolve_vault_backed_key):
-    // a rotation moves the ACME account with the vault-held secret; a renewal
-    // keeps the KEK, so the branch comes out the same.
+    // The new generation's derived direct-TLS branch. It is used only by an
+    // app with no stored branch yet (lasting_direct_branch): the ACME account
+    // is the stored one, so a rotation's fresh KEK no longer moves it.
     let direct_branch = enclave_os_direct::keys::direct_branch(&new_kek)?;
 
     // Move the DEK from the old blob to one for the new handle. On a renewal
@@ -635,12 +692,13 @@ pub struct AppMeta {
     /// which keeps the derived-`v1` behaviour).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_handle: Option<String>,
-    /// Vault-backed apps: the one-way direct-TLS branch of the CURRENT KEK
-    /// generation, from which the runtime derives the app's ACME account key.
-    /// From the KEK (vault-held), never the DEK, so the same app gets the same
-    /// account on any build and any host storage, which is what lets an
-    /// adopter's CAA record pin it. Sealed so a same-MRENCLAVE replay needs no
-    /// vault round trip; a fresh load recomputes it. `None` for other apps.
+    /// Vault-backed apps: the app's lasting direct-TLS branch, from which the
+    /// runtime derives the app's ACME account key. Stored once in the runtime
+    /// table under the DEK (lasting_direct_branch; first derived from the KEK
+    /// in use then), so renewals, rotations and moves keep the same account,
+    /// which is what lets an adopter's CAA record pin it. Sealed so a
+    /// same-MRENCLAVE replay needs no KV read; a fresh load reads it again.
+    /// `None` for other apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_branch: Option<[u8; 32]>,
     /// Whether the app has completed its initial configuration. Persisted so the
@@ -891,7 +949,9 @@ impl AppRegistry {
             Some(vb) => {
                 let (k, src, cfg, branch) =
                     resolve_vault_backed_key(vb, name, &code_hash, app_id, encryption_key)?;
-                direct_branch = Some(branch);
+                // The lasting ACME account: the stored branch, or the one
+                // derived from today's KEK, stored now (the first load).
+                direct_branch = Some(lasting_direct_branch(&k, name, branch)?);
                 (k, src, Some(cfg))
             }
             None => match encryption_key {
@@ -1196,7 +1256,13 @@ impl AppRegistry {
             let m = self.known.get_mut(name).expect("known checked above");
             m.vault_handle = Some(new_handle.to_string());
             m.key_source = source.clone();
-            m.direct_branch = Some(direct_branch);
+            // The ACME account does not follow the KEK: it is the one stored
+            // in the runtime table under the (unchanged) DEK, set at load. A
+            // rotation gives a fresh KEK, and with it a fresh derived branch,
+            // which must not replace the stored one (an adopter's CAA pin).
+            if m.direct_branch.is_none() {
+                m.direct_branch = Some(lasting_direct_branch(&m.encryption_key, name, direct_branch)?);
+            }
             if new_cfg.is_some() {
                 m.vault_config = Some(target_cfg);
             }
@@ -2005,5 +2071,44 @@ fn val_to_json(v: &Val) -> serde_json::Value {
         }
         // Resources and any unhandled variants — emit Debug as a string fallback.
         other => Value::String(format!("{:?}", other)),
+    }
+}
+
+#[cfg(test)]
+mod acme_branch_tests {
+    use super::{decide_branch, runtime_table};
+
+    #[test]
+    fn the_stored_branch_wins_and_is_never_replaced() {
+        let stored = [7u8; 32];
+        let derived = [9u8; 32];
+        assert_eq!(decide_branch(Some(stored.to_vec()), derived).unwrap(), (stored, false));
+    }
+
+    #[test]
+    fn with_nothing_stored_the_derived_branch_is_stored_once() {
+        let derived = [9u8; 32];
+        assert_eq!(decide_branch(None, derived).unwrap(), (derived, true));
+    }
+
+    #[test]
+    fn a_malformed_stored_branch_is_refused_not_replaced() {
+        assert!(decide_branch(Some(vec![1u8; 31]), [9u8; 32]).is_err());
+        assert!(decide_branch(Some(Vec::new()), [9u8; 32]).is_err());
+    }
+
+    /// The guest reaches the KV only through its AppContext, bound to
+    /// `app:<name>`. The runtime table must never be that table, whatever the
+    /// app is called, including names chosen to look like it.
+    #[test]
+    fn the_guest_kv_cannot_reach_the_runtime_table() {
+        for name in ["demo", "rt:demo", "app:demo", "", ":", "rt", "app", "x/y"] {
+            let guest = crate::wasi::guest_table(name);
+            for other in ["demo", "rt:demo", "app:demo", "", ":", "rt", "app", "x/y"] {
+                assert_ne!(guest, runtime_table(other), "guest {name:?} vs runtime {other:?}");
+            }
+            assert!(guest.starts_with("app:"));
+        }
+        assert!(runtime_table("demo").starts_with("rt:"));
     }
 }

@@ -222,6 +222,13 @@ pub struct AppContext {
     next_rep: u32,
 }
 
+/// The one KV table a guest can reach: its KV, filesystem, key store and user
+/// roles all go through the context's `sealed_kv`, bound to this table. The
+/// runtime keeps its own per-app secrets elsewhere (registry::runtime_table).
+pub(crate) fn guest_table(app_name: &str) -> String {
+    format!("app:{}", app_name)
+}
+
 impl AppContext {
     /// Create a new empty app context.
     pub fn new() -> Self {
@@ -233,8 +240,9 @@ impl AppContext {
     /// All KV store operations (filesystem, key persistence) will use
     /// the `app:<app_name>` table (RocksDB column family) for isolation.
     pub fn with_app(app_name: &str, master_key: [u8; AEAD_KEY_SIZE]) -> Self {
+        let table = guest_table(app_name);
         Self {
-            app_table: format!("app:{}", app_name),
+            app_table: table.clone(),
             app_name: app_name.to_string(),
             stdout_buf: Vec::new(),
             stderr_buf: Vec::new(),
@@ -243,10 +251,7 @@ impl AppContext {
             env_vars: Vec::new(),
             args: Vec::new(),
             keystore: KeyStore::new(),
-            sealed_kv: SealedKvStore::from_master_key_with_table(
-                master_key,
-                format!("app:{}", app_name).as_bytes(),
-            ),
+            sealed_kv: SealedKvStore::from_master_key_with_table(master_key, table.as_bytes()),
             caller_id: None,
             caller_roles: Vec::new(),
             pinned_dependencies: None,
