@@ -32,7 +32,7 @@ access enclave memory, other apps' data, or the enclave's private keys.
 
 Enclave OS uses [Wasmtime](https://wasmtime.dev/) as the WASM runtime,
 specifically a [Privasys fork](https://github.com/Privasys/wasmtime), pinned
-by release tag (`privasys-v0.4.0` = upstream v51.0.1 plus one SGX commit, see
+by release tag (`privasys-v0.4.1` = upstream v51.0.1 plus one SGX commit, see
 [wasmtime-fork.md](wasmtime-fork.md)).
 
 ### Why Wasmtime?

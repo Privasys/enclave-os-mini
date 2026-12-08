@@ -140,7 +140,7 @@ Clients verify: **MRENCLAVE** (code identity) + **Config Merkle Root** (config i
 | [ra-tls-clients](https://github.com/Privasys/ra-tls-clients) | RA-TLS client libraries (Go, Python, Rust, TypeScript, C#) |
 | [wasm-app-example](https://github.com/Privasys/wasm-app-example) | Example WASM app + composition crate for Enclave OS |
 | [teaclave-sgx-sdk](https://github.com/Privasys/teaclave-sgx-sdk) | Privasys fork of Teaclave SGX SDK (tag `privasys-v0.6.0`, Intel SGX SDK 2.31) |
-| [wasmtime](https://github.com/Privasys/wasmtime) | Privasys fork of Wasmtime (tag `privasys-v0.4.0` = v51.0.1, AOT-only) |
+| [wasmtime](https://github.com/Privasys/wasmtime) | Privasys fork of Wasmtime (tag `privasys-v0.4.1` = v51.0.1, AOT-only) |
 
 ## Third-Party Dependencies
 

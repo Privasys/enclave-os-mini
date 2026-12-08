@@ -6,11 +6,11 @@ on the [Privasys fork of wasmtime](https://github.com/Privasys/wasmtime),
 pinned by release **tag** (not a moving branch):
 
 ```toml
-wasmtime = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.0", ... }
-wasmtime-internal-fiber = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.0", features = ["std"] }
+wasmtime = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.1", ... }
+wasmtime-internal-fiber = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.4.1", features = ["std"] }
 ```
 
-- **`privasys-v0.4.0`** = upstream **v51.0.1** + a single squashed
+- **`privasys-v0.4.1`** = upstream **v51.0.1** + a single squashed
   Teaclave/SGX port commit on top (the `sgx` branch head).
 - The full rationale for every change lives in
   [`SGX_FORK.md`](https://github.com/Privasys/wasmtime/blob/sgx/SGX_FORK.md)

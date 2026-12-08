@@ -319,7 +319,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.138.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.138.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "serde",
  "serde_derive",
@@ -338,7 +338,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.138.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -782,7 +782,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1356,7 +1356,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -1367,7 +1367,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1469,7 +1469,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1941,7 +1941,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -1981,7 +1981,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -2008,7 +2008,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-macro"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -2022,12 +2022,12 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-util"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 
 [[package]]
 name = "wasmtime-internal-core"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "hashbrown",
  "libm",
@@ -2037,7 +2037,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "cc",
  "libc",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-debug"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -2059,7 +2059,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -2069,7 +2069,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "log",
  "object",
@@ -2079,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2089,7 +2089,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
 version = "51.0.1"
-source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.0#1f32ca495e40c5dd4e6c5ab52ce303614f980cab"
+source = "git+https://github.com/Privasys/wasmtime?tag=privasys-v0.4.1#692949efc4d92c12b2c9b3b925d9738b23884890"
 dependencies = [
  "anyhow",
  "bitflags",
