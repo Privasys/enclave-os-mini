@@ -15,6 +15,7 @@ members = [
     "tests/ingress-limits-unit",
     "tests/wasm-limits-unit",
     "tests/egress-cache-unit",
+    "tests/prehash-sign-unit",
 ]
 exclude = [
     "enclave",

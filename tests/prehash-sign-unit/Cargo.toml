@@ -1,0 +1,11 @@
+[package]
+name = "prehash-sign-unit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+
+[dev-dependencies]
+ring = "0.17"

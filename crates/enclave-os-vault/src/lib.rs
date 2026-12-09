@@ -26,6 +26,7 @@ mod credential_vectors;
 #[cfg(test)]
 mod app_approval_vectors;
 pub mod policy;
+mod prehash;
 pub mod providers;
 pub mod quote;
 pub mod signing;

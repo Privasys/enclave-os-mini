@@ -8,8 +8,7 @@ use std::collections::HashMap;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{Signature, VerifyingKey};
+use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::*;
 
@@ -68,9 +67,10 @@ impl Mock<'_> {
         let mut sec1 = vec![4u8];
         sec1.extend(URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap());
         sec1.extend(URL_SAFE_NO_PAD.decode(jwk["y"].as_str().unwrap()).unwrap());
-        let vk = VerifyingKey::from_sec1_bytes(&sec1).unwrap();
-        let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(v["signature"].as_str().unwrap()).unwrap()).unwrap();
-        vk.verify(format!("{protected_b64}.{payload_b64}").as_bytes(), &sig)
+        let sig = URL_SAFE_NO_PAD.decode(v["signature"].as_str().unwrap()).unwrap();
+        assert_eq!(sig.len(), 64, "ES256 in JWS is the fixed r || s form");
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &sec1)
+            .verify(format!("{protected_b64}.{payload_b64}").as_bytes(), &sig)
             .map_err(|_| "bad signature")?;
         let payload = if payload_b64.is_empty() {
             None

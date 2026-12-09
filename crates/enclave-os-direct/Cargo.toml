@@ -13,9 +13,9 @@ name = "enclave_os_direct"
 
 [dependencies]
 # The ACME account key: a P-256 scalar derived from the app's vault-held key,
-# so CAA accounturi pinning survives upgrades. ES256 JWS signatures are
-# deterministic (RFC 6979), so no randomness is needed to sign.
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "alloc"] }
+# so CAA accounturi pinning survives upgrades. ES256 signing through AWS-LC
+# (constant-time P-256), the library rustls already brings into the enclave.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
 hkdf = "0.12"
 # Sealing the direct state (AES-256-GCM) under the app's state key.
 ring = "0.17"
@@ -32,9 +32,6 @@ time = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 base64 = "0.21"
-
-[dev-dependencies]
-p256 = { version = "0.13", features = ["ecdsa"] }
 
 # Standalone (not a member of the root workspace): built as a path dependency
 # of the enclave crate, and testable directly with `cargo test`.
