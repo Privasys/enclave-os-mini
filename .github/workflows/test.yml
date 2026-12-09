@@ -110,8 +110,9 @@ jobs:
       # covered without editing this list. Yanked crates fail the job too.
       #
       # Ignored, each needing a major-version move of a direct dependency:
-      #   RUSTSEC-2026-0387  crypto-bigint 0.5, through p256 0.13
-      #   RUSTSEC-2026-0620  curve25519-dalek 4, through frost-ed25519 3
+      #   RUSTSEC-2026-0620  curve25519-dalek 4, through frost-ed25519 3 (the
+      #                      enclave builds it with the serial backend, see
+      #                      cmake/RustBuild.cmake)
       #   RUSTSEC-2023-0089, RUSTSEC-2026-0574 to -0582
       #                      atomic-polyfill and heapless 0.7, through
       #                      postcard 1 in frost-core 3
@@ -119,7 +120,7 @@ jobs:
       - name: cargo audit
         run: |
           ignore=""
-          for id in RUSTSEC-2026-0387 RUSTSEC-2026-0620 RUSTSEC-2023-0089 \
+          for id in RUSTSEC-2026-0620 RUSTSEC-2023-0089 \
                     RUSTSEC-2026-0574 RUSTSEC-2026-0575 RUSTSEC-2026-0576 \
                     RUSTSEC-2026-0577 RUSTSEC-2026-0578 RUSTSEC-2026-0579 \
                     RUSTSEC-2026-0580 RUSTSEC-2026-0581 RUSTSEC-2026-0582; do

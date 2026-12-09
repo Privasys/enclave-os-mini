@@ -35,6 +35,7 @@ pub mod crypto;
 pub mod https;
 pub mod keystore;
 pub mod ledger;
+pub mod replay_sign;
 pub mod sealing;
 
 pub use crate::wasi::AppContext;
