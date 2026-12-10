@@ -7,7 +7,7 @@
 //! metering.  Metrics live in memory and can be persisted to the sealed
 //! KV store via [`WasmMetricsStore::save`] / [`WasmMetricsStore::load`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
 
 use serde::{Deserialize, Serialize};
@@ -278,15 +278,26 @@ impl WasmMetricsStore {
         self.apps.remove(app);
     }
 
-    /// Export metrics in the wire protocol format.
-    pub fn to_app_metrics(&self) -> Vec<WasmAppMetrics> {
-        self.apps
-            .iter()
+    /// Export metrics in the wire protocol format: one entry per app with
+    /// counters, and one with zero counters for each app in `configured` that
+    /// has none yet. `configured` is the registry's configure-then-freeze
+    /// snapshot of every known app, so the control plane sees an app's state
+    /// from the moment it loads, not only after its first call (an idle app
+    /// used to stay "awaiting configuration" after every reload). An app the
+    /// snapshot does not name reports `configured: true`, as before.
+    pub fn to_app_metrics(&self, configured: &[(String, bool)]) -> Vec<WasmAppMetrics> {
+        let empty = AppCounters::default();
+        let mut names: BTreeSet<&str> = self.apps.keys().map(|n| n.as_str()).collect();
+        names.extend(configured.iter().map(|(n, _)| n.as_str()));
+        names
+            .into_iter()
+            .map(|name| (name, self.apps.get(name).unwrap_or(&empty)))
             .map(|(name, ac)| WasmAppMetrics {
-                name: name.clone(),
-                // Freeze state lives in the registry, not here; the caller
-                // (enrich_metrics) fills it in from there.
-                configured: true,
+                name: name.to_string(),
+                configured: configured
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(true, |(_, state)| *state),
                 calls_total: ac.calls_total,
                 fuel_consumed_total: ac.fuel_consumed_total,
                 errors_total: ac.errors_total,
@@ -442,7 +453,7 @@ mod tests {
         store.record_error("app1", "hello", true);
         store.record_error("app1", "no-such-function", false);
 
-        let metrics = store.to_app_metrics();
+        let metrics = store.to_app_metrics(&[]);
         assert_eq!(metrics.len(), 1);
         let app = &metrics[0];
         assert_eq!(app.name, "app1");
@@ -466,8 +477,37 @@ mod tests {
         store.record_call("app1", "hello", 42000);
         let bytes = store.to_bytes().unwrap();
         let restored = WasmMetricsStore::from_bytes(&bytes).unwrap();
-        let metrics = restored.to_app_metrics();
+        let metrics = restored.to_app_metrics(&[]);
         assert_eq!(metrics[0].functions[0].fuel_consumed, 42000);
+    }
+
+    #[test]
+    fn a_known_app_is_listed_before_its_first_call() {
+        let mut store = WasmMetricsStore::new();
+        store.record_call("called", "hello", 100);
+        let configured = vec![
+            ("called".to_string(), false),
+            ("idle-configured".to_string(), true),
+            ("idle-frozen".to_string(), false),
+        ];
+        let metrics = store.to_app_metrics(&configured);
+        let state = |n: &str| metrics.iter().find(|a| a.name == n).map(|a| (a.configured, a.calls_total));
+        assert_eq!(metrics.len(), 3);
+        assert_eq!(state("called"), Some((false, 1)));
+        assert_eq!(state("idle-configured"), Some((true, 0)));
+        assert_eq!(state("idle-frozen"), Some((false, 0)));
+        let idle = metrics.iter().find(|a| a.name == "idle-configured").unwrap();
+        assert!(idle.functions.is_empty());
+        assert_eq!(idle.fuel_consumed_total, 0);
+    }
+
+    #[test]
+    fn an_app_the_registry_does_not_name_reports_configured() {
+        let mut store = WasmMetricsStore::new();
+        store.record_call("persisted-only", "hello", 100);
+        let metrics = store.to_app_metrics(&[("other".to_string(), false)]);
+        let p = metrics.iter().find(|a| a.name == "persisted-only").unwrap();
+        assert!(p.configured);
     }
 
     #[test]
@@ -476,7 +516,7 @@ mod tests {
         store.record_call("app1", "hello", 100);
         store.record_call("app2", "world", 200);
         store.remove_app("app1");
-        assert_eq!(store.to_app_metrics().len(), 1);
-        assert_eq!(store.to_app_metrics()[0].name, "app2");
+        assert_eq!(store.to_app_metrics(&[]).len(), 1);
+        assert_eq!(store.to_app_metrics(&[])[0].name, "app2");
     }
 }

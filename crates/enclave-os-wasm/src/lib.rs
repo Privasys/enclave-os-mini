@@ -2265,12 +2265,9 @@ impl EnclaveModule for WasmModule {
             Err(_) => Vec::new(),
         };
         if let Ok(m) = self.metrics.lock() {
-            metrics.wasm_app_metrics = m.to_app_metrics();
-            for app in metrics.wasm_app_metrics.iter_mut() {
-                if let Some((_, state)) = configured.iter().find(|(n, _)| n == &app.name) {
-                    app.configured = *state;
-                }
-            }
+            // Every known app is listed, called yet or not, so its state is
+            // there from the moment it loads.
+            metrics.wasm_app_metrics = m.to_app_metrics(&configured);
             // Developer API-fee events (x-privasys.price): at-least-once
             // pull — the ledger dedupes on call_id.
             metrics.api_fees = m.api_fee_events();
