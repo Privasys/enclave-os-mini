@@ -22,7 +22,7 @@ fn key() -> SigningKey {
 }
 
 fn cose_b64(k: &SigningKey) -> String {
-    let p = k.verifying_key().to_encoded_point(false);
+    let p = k.verifying_key().to_sec1_point(false);
     let p = p.as_bytes();
     let mut b = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
     b.extend_from_slice(&p[1..33]);
