@@ -1536,6 +1536,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-metrics-unit"
+version = "0.1.0"
+dependencies = [
+ "enclave-os-common",
+ "serde",
+ "serde_json",
+ "wasm-metrics-unit-kvstore-stub",
+]
+
+[[package]]
+name = "wasm-metrics-unit-kvstore-stub"
+version = "0.1.0"
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

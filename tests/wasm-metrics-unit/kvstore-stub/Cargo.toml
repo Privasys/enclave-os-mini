@@ -1,0 +1,12 @@
+[package]
+name = "wasm-metrics-unit-kvstore-stub"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Stands in for enclave-os-kvstore (its own workspace root, so it cannot be a
+# path dependency here). metrics.rs only reaches the store in save() and
+# load(), which these tests do not call.
+[lib]
+name = "enclave_os_kvstore"
+path = "src/lib.rs"
