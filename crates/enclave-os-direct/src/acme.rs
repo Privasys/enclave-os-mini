@@ -155,7 +155,7 @@ impl<'k, T: Transport> Client<'k, T> {
             } else {
                 KeyRef::Kid(self.account_url.as_deref().ok_or("acme: no account")?)
             };
-            let body = sign(self.key, key_ref, &nonce, url, payload);
+            let body = sign(self.key, key_ref, &nonce, url, payload)?;
             let resp = self.transport.request("POST", url, Some(&body))?;
             if let Some(n) = resp.header("Replay-Nonce") {
                 self.nonce = Some(n.to_string());

@@ -5,8 +5,6 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use p256::ecdsa::signature::Signer;
-use p256::ecdsa::Signature;
 
 use crate::keys::AccountKey;
 
@@ -25,7 +23,7 @@ pub fn sign(
     nonce: &str,
     url: &str,
     payload: Option<&serde_json::Value>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
     let mut protected = serde_json::json!({
         "alg": "ES256",
         "nonce": nonce,
@@ -41,11 +39,11 @@ pub fn sign(
         None => String::new(),
     };
     let signing_input = format!("{protected_b64}.{payload_b64}");
-    let sig: Signature = key.signing.sign(signing_input.as_bytes());
+    let sig = key.sign(signing_input.as_bytes())?;
     let body = serde_json::json!({
         "protected": protected_b64,
         "payload": payload_b64,
-        "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(sig),
     });
-    body.to_string().into_bytes()
+    Ok(body.to_string().into_bytes())
 }

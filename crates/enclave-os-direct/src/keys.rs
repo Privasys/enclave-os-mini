@@ -17,9 +17,10 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use aws_lc_rs::agreement::{PrivateKey, ECDH_P256};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use hkdf::Hkdf;
-use p256::ecdsa::SigningKey;
-use p256::SecretKey;
 use sha2::{Digest, Sha256};
 
 /// HKDF salt of the direct-TLS branch.
@@ -49,8 +50,8 @@ pub fn account_key(branch: &[u8]) -> Result<AccountKey, String> {
         let mut raw = [0u8; 32];
         hk.expand(format!("{ACCOUNT_LABEL}|{i}").as_bytes(), &mut raw)
             .map_err(|_| "direct: hkdf expand".to_string())?;
-        if let Ok(secret) = SecretKey::from_slice(&raw) {
-            return Ok(AccountKey { signing: SigningKey::from(secret) });
+        if let Some(key) = AccountKey::from_scalar(&raw) {
+            return Ok(key);
         }
     }
     Err("direct: no valid account key derived".into())
@@ -65,18 +66,49 @@ pub fn account_key_from_vault_secret(secret: &[u8]) -> Result<AccountKey, String
 /// An ACME account key.
 #[derive(Clone)]
 pub struct AccountKey {
-    pub(crate) signing: SigningKey,
+    signing: EcdsaKeyPair,
+    x: [u8; 32],
+    y: [u8; 32],
 }
 
 impl AccountKey {
-    /// The uncompressed public point coordinates (x, y), 32 bytes each.
-    pub fn coordinates(&self) -> ([u8; 32], [u8; 32]) {
-        let point = self.signing.verifying_key().to_encoded_point(false);
+    /// The key of a 32-byte big-endian scalar, or None when the scalar is not
+    /// a valid P-256 private key (zero, or not below the group order), so the
+    /// derivation tries the next candidate.
+    fn from_scalar(raw: &[u8; 32]) -> Option<Self> {
+        let public = PrivateKey::from_private_key(&ECDH_P256, raw)
+            .ok()?
+            .compute_public_key()
+            .ok()?;
+        let point = public.as_ref();
+        if point.len() != 65 || point[0] != 0x04 {
+            return None;
+        }
+        let signing = EcdsaKeyPair::from_private_key_and_public_key(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            raw,
+            point,
+        )
+        .ok()?;
         let mut x = [0u8; 32];
         let mut y = [0u8; 32];
-        x.copy_from_slice(point.x().expect("uncompressed point"));
-        y.copy_from_slice(point.y().expect("uncompressed point"));
-        (x, y)
+        x.copy_from_slice(&point[1..33]);
+        y.copy_from_slice(&point[33..65]);
+        Some(AccountKey { signing, x, y })
+    }
+
+    /// An ES256 signature, in the fixed 64-byte r || s form JWS requires.
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        let sig = self
+            .signing
+            .sign(&SystemRandom::new(), message)
+            .map_err(|_| "direct: account key signing failed".to_string())?;
+        Ok(sig.as_ref().to_vec())
+    }
+
+    /// The uncompressed public point coordinates (x, y), 32 bytes each.
+    pub fn coordinates(&self) -> ([u8; 32], [u8; 32]) {
+        (self.x, self.y)
     }
 
     /// The public JWK, members in the lexicographic order RFC 7638 requires.
@@ -148,6 +180,87 @@ mod tests {
             account_key_from_vault_secret(&[0x12u8; 32]).unwrap().coordinates(),
             a.coordinates()
         );
+    }
+
+    /// Accounts the earlier implementation (RustCrypto p256 0.13) derived:
+    /// vault secret, x, y, RFC 7638 thumbprint. The account must not change
+    /// with the library: adopters' CAA records pin it.
+    const P256_013_ACCOUNTS: [(&str, &str, &str, &str); 4] = [
+        (
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "87d8038d04127a15a1a549849eb725694e04460696c8ec249e4c235029ea7bd2",
+            "ab8f4c8f2ad73daabeca534f8caf82cbfcbaafa4a4b0c9b3d1d930fe7c4c9572",
+            "PgayFOzzvmHwT70tczNGAuW8lMPcd5fCHpJbjFeeEUg",
+        ),
+        (
+            "1212121212121212121212121212121212121212121212121212121212121212",
+            "649e2d8697ffbf7b1630864974ccd140ef8b7800d579c3ff50667beec6337080",
+            "ba67a115bfd4944ae7faa4296bf5090c382e7fc5e7b8217520b8ad58077c82ba",
+            "AfLa2WgOgwuyQsZJ1hNbADDTJm0-B7hrOUf4hB_Nrg0",
+        ),
+        (
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "2e2f63808f8bf38ed50767acff21fd795f47b504ad6581e99345afc3b1572e3b",
+            "8fc69ef81cbf48a5fe68945d34febf8c4cfe331919b01b1c3afa50b604296ac0",
+            "9m3GVqNC5B-oHDTbL9YWPrkDrDmOCwYPSS_THil7B-A",
+        ),
+        (
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "64f9a1cfefaea790ff372d6445f514f3f2d08aa2496b8763a0b3f539fa4745d3",
+            "7c3a1d3b735d547d32696e0ba3b034e56ccba5398de5c828af9cbd853098a6fc",
+            "P6srlXzdfmtQGOY-_qYYpeo_tgj_J65E5fq0aUsQSr4",
+        ),
+    ];
+
+    /// A JWS signature the earlier implementation made with the first
+    /// account above over `eyJhbGciOiJFUzI1NiJ9.e30`.
+    const P256_013_SIG: &str = "e29d364b9f909a9fad74767bfdce3e05812033667a52b0f761bb82b632b5c8f855c58f0e6013599cd36784db3b00c4eebdc1a233f26f070069259764519ad62f";
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn the_account_is_the_one_the_earlier_implementation_derived() {
+        for (secret, x, y, thumb) in P256_013_ACCOUNTS {
+            let key = account_key_from_vault_secret(&unhex(secret)).unwrap();
+            let (kx, ky) = key.coordinates();
+            assert_eq!(hex(&kx), x, "x for secret {secret}");
+            assert_eq!(hex(&ky), y, "y for secret {secret}");
+            assert_eq!(key.thumbprint(), thumb, "thumbprint for secret {secret}");
+        }
+    }
+
+    #[test]
+    fn signatures_verify_across_the_two_implementations() {
+        use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+        let (_, x, y, _) = P256_013_ACCOUNTS[0];
+        let mut point = vec![4u8];
+        point.extend(unhex(x));
+        point.extend(unhex(y));
+        let public = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point);
+        let msg = b"eyJhbGciOiJFUzI1NiJ9.e30";
+        public.verify(msg, &unhex(P256_013_SIG)).expect("an earlier signature verifies");
+        let key = account_key_from_vault_secret(&[0x11u8; 32]).unwrap();
+        let sig = key.sign(msg).unwrap();
+        assert_eq!(sig.len(), 64, "fixed r || s");
+        public.verify(msg, &sig).expect("a new signature verifies under the pinned key");
+    }
+
+    /// The candidate rule is the earlier one: a scalar is taken when it is
+    /// in [1, n - 1], so the derivation stops at the same candidate.
+    #[test]
+    fn the_scalar_range_is_the_earlier_one() {
+        let n = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+        let n_minus_1 = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550";
+        let arr = |h: &str| -> [u8; 32] { unhex(h).try_into().unwrap() };
+        assert!(AccountKey::from_scalar(&[0u8; 32]).is_none(), "zero");
+        assert!(AccountKey::from_scalar(&arr(n)).is_none(), "the order");
+        assert!(AccountKey::from_scalar(&[0xffu8; 32]).is_none(), "above the order");
+        assert!(AccountKey::from_scalar(&arr(n_minus_1)).is_some(), "n - 1");
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        assert!(AccountKey::from_scalar(&one).is_some(), "one");
     }
 
     const GO_BRANCH: &str = "62197995fca676a99c0d2598c1ed744907c7fe5e00b6c46e80a0068f37c51911";

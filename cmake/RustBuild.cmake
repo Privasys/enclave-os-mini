@@ -88,9 +88,14 @@ function(rust_build_enclave CRATE_DIR OUTPUT_NAME FEATURES)
     # aes_force_soft / polyval_force_soft: the NTS AEADs (RustCrypto aes,
     # polyval) use their portable constant-time backends, so they run no
     # CPU feature detection inside the enclave.
+    # curve25519_dalek_backend="serial": curve25519-dalek 4 otherwise picks
+    # its AVX-512 backend at run time on a nightly build, from CPUID, which
+    # the host answers inside an enclave; that backend can compute wrong
+    # results (RUSTSEC-2026-0620).
     string(CONCAT _ENCLAVE_RUSTFLAGS
         "--sysroot ${SGX_SYSROOT_DIR} -C target-feature=+rdrand"
         " --cfg aes_force_soft --cfg polyval_force_soft"
+        " --cfg curve25519_dalek_backend=\\\"serial\\\""
         " --remap-path-prefix ${_ENCLAVE_SOURCE_ROOT}=/workspace"
         " --remap-path-prefix ${_ENCLAVE_TARGET_DIR}=/cargo-target")
 

@@ -1,0 +1,11 @@
+[package]
+name = "replay-sign-unit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+
+[dev-dependencies]
+ring = "0.17"

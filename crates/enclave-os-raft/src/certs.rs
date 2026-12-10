@@ -15,8 +15,13 @@
 
 use std::collections::BTreeMap;
 
-use p256::ecdsa::signature::{Signer, Verifier};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use aws_lc_rs::agreement::{PrivateKey, ECDH_P256};
+use aws_lc_rs::encoding::{AsBigEndian, EcPublicKeyCompressedBin};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P256_SHA256_FIXED_SIGNING,
+};
 use ring::hmac;
 
 use crate::core::LedgerRoot;
@@ -36,7 +41,7 @@ fn preimage(index: Index, root: &LedgerRoot) -> Vec<u8> {
 /// A node's certificate signing key, derived deterministically from a
 /// 32-byte seed (stable across restarts).
 pub struct CertSigner {
-    key: SigningKey,
+    key: EcdsaKeyPair,
 }
 
 impl CertSigner {
@@ -50,7 +55,7 @@ impl CertSigner {
             ctx.update(b"enclave-os-raft:signkey:v1");
             ctx.update(&counter.to_le_bytes());
             let candidate = ctx.sign();
-            if let Ok(key) = SigningKey::from_slice(candidate.as_ref()) {
+            if let Some(key) = key_of_scalar(candidate.as_ref()) {
                 return Self { key };
             }
             counter += 1;
@@ -59,26 +64,48 @@ impl CertSigner {
 
     /// Compressed SEC1 public key (33 bytes).
     pub fn public_key(&self) -> Vec<u8> {
-        self.key
-            .verifying_key()
-            .to_encoded_point(true)
-            .as_bytes()
-            .to_vec()
+        let compressed: EcPublicKeyCompressedBin<'_> = self
+            .key
+            .public_key()
+            .as_be_bytes()
+            .expect("a P-256 public key compresses");
+        compressed.as_ref().to_vec()
     }
 
     /// Sign `(index, root)`; fixed 64-byte `r ‖ s`.
     pub fn sign(&self, index: Index, root: &LedgerRoot) -> Vec<u8> {
-        let sig: Signature = self.key.sign(&preimage(index, root));
-        sig.to_bytes().to_vec()
+        self.key
+            .sign(&SystemRandom::new(), &preimage(index, root))
+            .expect("ECDSA P-256 signing")
+            .as_ref()
+            .to_vec()
     }
+}
+
+/// The signing key of a 32-byte big-endian scalar, or None when the scalar
+/// is not a valid P-256 private key (zero, or not below the group order).
+fn key_of_scalar(raw: &[u8]) -> Option<EcdsaKeyPair> {
+    let public = PrivateKey::from_private_key(&ECDH_P256, raw)
+        .ok()?
+        .compute_public_key()
+        .ok()?;
+    EcdsaKeyPair::from_private_key_and_public_key(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        raw,
+        public.as_ref(),
+    )
+    .ok()
 }
 
 /// Verify one signature over `(index, root)` against a compressed SEC1
 /// public key.
 pub fn verify_sig(pubkey: &[u8], index: Index, root: &LedgerRoot, sig: &[u8]) -> bool {
-    let Ok(vk) = VerifyingKey::from_sec1_bytes(pubkey) else { return false };
-    let Ok(sig) = Signature::from_slice(sig) else { return false };
-    vk.verify(&preimage(index, root), &sig).is_ok()
+    if pubkey.len() != 33 || sig.len() != 64 {
+        return false;
+    }
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, pubkey)
+        .verify(&preimage(index, root), sig)
+        .is_ok()
 }
 
 /// A quorum-signed attestation of the ledger state at a log index.
@@ -108,5 +135,57 @@ impl CommitCertificate {
             }
         }
         valid >= membership.quorum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keys and signatures the earlier implementation (RustCrypto p256 0.13)
+    /// produced: seed, compressed public key, signature over (7, [0xab; 32]).
+    /// A node keeps its registered key across the change, and a certificate
+    /// signed before it still verifies.
+    const P256_013: [(&str, &str, &str); 2] = [
+        (
+            "0101010101010101010101010101010101010101010101010101010101010101",
+            "022f688b0904bc50b988be091ffc14d8b054beb60cade618572e87fec074c0614e",
+            "d4371e868d932463541a5c51197e91edb80798fb966db3d4aaf53ff04d14a7db47e4b6a17cdf3a5f0e27e3d75500173995bffe35cafd0b02ed3c97cb43e3ab4c",
+        ),
+        (
+            "0202020202020202020202020202020202020202020202020202020202020202",
+            "0379f87cb3fdb23f264f75f2468043dce52ce64176f7c1201d080b30d8ef3da18a",
+            "ec4e0d9894b51f8c2c0e1a2e3d810799b0060f7e7d2385608a7d1ce4bd2f09501c0ac6949ab724281317a2724c4f6c5a1ececbbf843dbd5cd10e6601948099cc",
+        ),
+    ];
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn keys_and_signatures_match_the_earlier_implementation() {
+        let root = [0xabu8; 32];
+        for (seed, public, sig) in P256_013 {
+            let seed: [u8; 32] = unhex(seed).try_into().unwrap();
+            let signer = CertSigner::from_seed(&seed);
+            assert_eq!(signer.public_key(), unhex(public), "same registered key");
+            assert!(verify_sig(&unhex(public), 7, &root, &unhex(sig)), "an earlier signature verifies");
+            let new_sig = signer.sign(7, &root);
+            assert_eq!(new_sig.len(), 64, "fixed r || s");
+            assert!(verify_sig(&unhex(public), 7, &root, &new_sig), "a new signature verifies");
+            assert!(!verify_sig(&unhex(public), 8, &root, &new_sig), "bound to the index");
+        }
+    }
+
+    #[test]
+    fn the_scalar_range_is_the_earlier_one() {
+        let n = unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+        let mut n_minus_1 = n.clone();
+        n_minus_1[31] -= 1;
+        assert!(key_of_scalar(&[0u8; 32]).is_none(), "zero");
+        assert!(key_of_scalar(&n).is_none(), "the order");
+        assert!(key_of_scalar(&[0xffu8; 32]).is_none(), "above the order");
+        assert!(key_of_scalar(&n_minus_1).is_some(), "n - 1");
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "wasm-metrics-unit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+enclave-os-common = { workspace = true }
+enclave-os-kvstore = { package = "wasm-metrics-unit-kvstore-stub", path = "kvstore-stub" }

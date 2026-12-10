@@ -78,9 +78,10 @@ wasmtime-internal-fiber = { git = "https://github.com/Privasys/wasmtime", tag = 
 
 # Crypto (SHA-256 for WASM code hashing, RNG for WASI random)
 ring = "0.17"
-# RFC 6979 deterministic ECDSA for replay-mode transactions (same
-# crate/pin as the raft commit certificates; pkcs8 for key loading).
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std", "pkcs8"] }
+# RFC 6979 deterministic ECDSA for replay-mode transactions only (see
+# src/enclave_sdk/replay_sign.rs): AWS-LC and ring have no deterministic
+# ECDSA. Pinned exactly; 0.14 sits on constant-time crypto-bigint 0.7.9+.
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 
 # Serialization for WasmCall / WasmResult protocol
 serde = { version = "1", features = ["derive"] }

@@ -183,21 +183,16 @@ impl crypto_wit::Host for AppContext {
         self.usage.crypto_sign_calls += 1;
         // Replay-mode transactions need DETERMINISTIC signatures so
         // replicas re-produce them byte-identically: P-256 switches to
-        // RFC 6979 (RustCrypto p256, same ASN.1 DER output); P-384 has
+        // RFC 6979 (see replay_sign.rs, same ASN.1 DER output); P-384 has
         // no deterministic path here and is refused in a transaction.
         if super::ledger::in_replay() {
             return match algorithm {
                 crypto_wit::SignAlgorithm::EcdsaP256Sha256 => {
-                    use p256::ecdsa::signature::Signer;
-                    use p256::pkcs8::DecodePrivateKey;
                     let pkcs8 = self
                         .keystore
                         .get_signing(&key_name)
                         .ok_or_else(|| "key not found or not a signing key".to_string())?;
-                    let sk = p256::ecdsa::SigningKey::from_pkcs8_der(&pkcs8)
-                        .map_err(|_| "failed to load signing key (RFC 6979)".to_string())?;
-                    let sig: p256::ecdsa::DerSignature = sk.sign(&data);
-                    Ok(sig.as_bytes().to_vec())
+                    super::replay_sign::sign_p256_rfc6979(&pkcs8, &data)
                 }
                 crypto_wit::SignAlgorithm::EcdsaP384Sha384 => Err(
                     "P-384 signing is not deterministic and cannot run inside a \

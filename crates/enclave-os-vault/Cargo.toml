@@ -51,7 +51,12 @@ x509-parser = "0.16"
 # rest of the workspace; pulled transitively via enclave-os-common too.
 ring = "0.17"
 
-# Pure-Rust P-256 for PRE-HASH ECDSA signing (CKM_ECDSA / TLS): ring's ECDSA
-# only signs messages (hashes internally), so raw digest signing needs this.
-# Deterministic (RFC 6979), so no entropy is drawn in-enclave.
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
+# PRE-HASH ECDSA signing (CKM_ECDSA / TLS): ring's ECDSA only signs messages
+# (hashes internally), so raw digest signing goes through AWS-LC (constant-time
+# P-256), the library rustls already brings into the enclave.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+
+[dev-dependencies]
+# Test vectors only (credential_vectors.rs): deterministic RFC 6979 signatures
+# with a published test key. Never linked into the enclave.
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
