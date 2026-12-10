@@ -11,7 +11,8 @@ A successfully established TLS session alone gives no attestation verdict.
 The enclave generates ECDSA P-256 leaf keys and signs the leaves with its
 intermediary CA. The serving key has a 24-hour lifetime and can survive a
 certificate re-mint that updates extension values. The enclave-wide and per-app
-leaves carry identity and configuration extensions. The quote is obtained through
+leaves carry identity and configuration extensions. The leaf contains the public
+key and those claims. The SGX quote is carried separately in the response from
 the evidence endpoint after the handshake.
 
 [Certificate generation](../enclave/src/ratls/attestation.rs)
@@ -43,13 +44,15 @@ A direct hostname can also select the enclave RA-TLS leaf using
 
 ## Challenge mode and deterministic mode
 
-Both modes bind the evidence to the leaf key. Challenge mode also binds it to
-the TLS connection.
+Both modes bind the evidence to the leaf key. Challenge mode joins a fresh
+client context to the TLS exporter, proving that the quote answers that
+challenge on the connection carrying the evidence. Deterministic mode provides
+a bounded quote age and allows reuse for the same leaf key across connections.
 
 | Mode | Inputs used in the report-data binding | Freshness |
 | --- | --- | --- |
 | Challenge | The client context and a TLS exporter value derived on that connection with the supplied context | The client generates a new context for the exchange and checks the evidence with its locally derived exporter value. |
-| Deterministic | The evidence's `quote_time` | The server can cache a quote per leaf key. The verifier checks time against its freshness policy and uses TLS to prove live possession of the bound key. |
+| Deterministic | The evidence's `quote_time` | The server can cache a quote per leaf key. The protocol checks quote age and clock skew. TLS proves live possession of the bound key. |
 
 The protocol source defines the exporter labels, report-data derivation and time
 checks. Use the mode required by the relying party's policy. If the policy
