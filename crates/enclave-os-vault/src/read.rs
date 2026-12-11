@@ -30,6 +30,7 @@ pub(crate) fn handle_identity() -> VaultResponse {
             tomb::CAPABILITY_TOMBSTONES.to_string(),
             CAPABILITY_KEY_CREATOR.to_string(),
             crate::narrow::CAPABILITY_CARRY_NARROW.to_string(),
+            crate::providers::CAPABILITY_PROVIDERS.to_string(),
         ],
     }
 }

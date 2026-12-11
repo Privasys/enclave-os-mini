@@ -160,6 +160,11 @@ pub fn callers(policy: &KeyPolicy, bearer: Option<&str>) -> BTreeMap<u32, Provid
     out
 }
 
+/// Advertised in a member's identity: it honours a key's own providers (wire
+/// formats §15.2), verifying a provider-indexed principal's token with that
+/// provider, not the vault's default.
+pub const CAPABILITY_PROVIDERS: &str = "providers-v1";
+
 /// Write-time checks on a policy's providers (wire formats §15.2).
 pub fn check_providers(policy: &KeyPolicy) -> Result<(), String> {
     if policy.providers.len() > MAX_PROVIDERS {
