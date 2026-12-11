@@ -1095,10 +1095,9 @@ pub fn discover(mgmt_url: &str, environment: &str) -> Result<VaultConfig, String
         mrenclave,
         // An empty attestation server in the directory is refused, as for a
         // grant (VaultConfig above), never passed on as a blank URL.
-        attestation_servers: enclave_os_common::attestation_servers::pick_servers(
-            std::vec![con.attestation_server.clone()],
-            Vec::new(),
-        )
+        attestation_servers: enclave_os_common::attestation_servers::named_servers(std::vec![
+            con.attestation_server.clone(),
+        ])
         .map_err(|_| String::from("vaultkey: directory returned no attestation server"))?,
         ca_roots_der,
         oidc_issuer: con.oidc_issuer.clone(),

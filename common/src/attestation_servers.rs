@@ -137,38 +137,46 @@ pub fn canonical_form() -> Option<Vec<u8>> {
 }
 
 /// The attestation servers that must confirm a peer's quote on an outgoing
-/// RA-TLS connection: the caller's own list when it names any, otherwise this
-/// enclave's configured servers.
+/// RA-TLS connection: this enclave's own servers, always, plus any extra
+/// servers the caller names. A caller can add servers but never remove the
+/// enclave's own.
 ///
-/// Never empty. Without an attestation server a quote is only parsed, so a
-/// forged quote carrying the expected measurements would pass; a connection
-/// that has no server to ask is refused instead.
-pub fn servers_for_peer(requested: Vec<String>) -> Result<Vec<String>, String> {
-    pick_servers(requested, server_urls())
+/// Refused when the enclave has no server of its own, even if the caller
+/// names some: without the enclave's own server the quote would be confirmed
+/// only by servers the caller chose, and without any server it is only
+/// parsed, so a forged quote carrying the expected measurements would pass.
+pub fn servers_for_peer(extra: Vec<String>) -> Result<Vec<String>, String> {
+    combine_servers(server_urls(), extra)
 }
 
-/// [`servers_for_peer`] with this enclave's list passed in. Blank entries
-/// count as absent.
-pub fn pick_servers(requested: Vec<String>, own: Vec<String>) -> Result<Vec<String>, String> {
-    fn named(list: Vec<String>) -> Vec<String> {
-        list.into_iter().filter(|s| !s.trim().is_empty()).collect()
+/// [`servers_for_peer`] with this enclave's list passed in: `own` first, then
+/// each entry of `extra` not already listed. Blank entries count as absent.
+pub fn combine_servers(own: Vec<String>, extra: Vec<String>) -> Result<Vec<String>, String> {
+    let mut servers = named_servers(own).map_err(|_| {
+        String::from(
+            "this enclave has no attestation server to verify the peer's quote with: refusing the connection",
+        )
+    })?;
+    for url in extra {
+        if !url.trim().is_empty() && !servers.iter().any(|s| s == &url) {
+            servers.push(url);
+        }
     }
-    let requested = named(requested);
-    if !requested.is_empty() {
-        return Ok(requested);
+    Ok(servers)
+}
+
+/// The non-blank entries of `list`, refused when there are none.
+pub fn named_servers(list: Vec<String>) -> Result<Vec<String>, String> {
+    let named: Vec<String> = list.into_iter().filter(|s| !s.trim().is_empty()).collect();
+    if named.is_empty() {
+        return Err(String::from("no attestation server named"));
     }
-    let own = named(own);
-    if !own.is_empty() {
-        return Ok(own);
-    }
-    Err(String::from(
-        "no attestation server to verify the peer's quote with: refusing the connection",
-    ))
+    Ok(named)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::pick_servers;
+    use super::{combine_servers, named_servers};
     use std::string::{String, ToString};
     use std::vec;
     use std::vec::Vec;
@@ -178,27 +186,39 @@ mod tests {
     }
 
     #[test]
-    fn the_callers_servers_are_used_when_it_names_any() {
-        assert_eq!(pick_servers(v(&["https://a"]), v(&["https://own"])).unwrap(), v(&["https://a"]));
+    fn the_apps_servers_are_added_to_the_enclaves_own() {
+        assert_eq!(
+            combine_servers(v(&["https://own"]), v(&["https://a"])).unwrap(),
+            v(&["https://own", "https://a"])
+        );
+        // A server on both lists is asked once.
+        assert_eq!(
+            combine_servers(v(&["https://own"]), v(&["https://own", "https://a"])).unwrap(),
+            v(&["https://own", "https://a"])
+        );
     }
 
     #[test]
-    fn the_enclaves_own_servers_are_used_when_the_caller_names_none() {
+    fn the_enclaves_own_servers_are_always_present() {
         // A WASM app's RA-TLS request without servers, or a cluster peer check.
-        assert_eq!(pick_servers(Vec::new(), v(&["https://own"])).unwrap(), v(&["https://own"]));
+        assert_eq!(combine_servers(v(&["https://own"]), Vec::new()).unwrap(), v(&["https://own"]));
     }
 
     #[test]
-    fn no_server_anywhere_is_refused() {
-        assert!(pick_servers(Vec::new(), Vec::new()).is_err());
+    fn no_own_server_is_refused_even_with_the_apps() {
+        assert!(combine_servers(Vec::new(), v(&["https://a"])).is_err());
+        assert!(combine_servers(Vec::new(), Vec::new()).is_err());
     }
 
     #[test]
     fn blank_entries_count_as_absent() {
-        // A directory record with an empty attestation server.
-        assert!(pick_servers(v(&[""]), Vec::new()).is_err());
-        assert!(pick_servers(v(&["  "]), v(&[""])).is_err());
-        assert_eq!(pick_servers(v(&[""]), v(&["https://own"])).unwrap(), v(&["https://own"]));
-        assert_eq!(pick_servers(vec![String::new(), "https://a".to_string()], Vec::new()).unwrap(), v(&["https://a"]));
+        assert!(combine_servers(v(&["", "  "]), v(&["https://a"])).is_err());
+        assert_eq!(
+            combine_servers(v(&["", "https://own"]), vec![String::new(), "https://a".to_string()]).unwrap(),
+            v(&["https://own", "https://a"])
+        );
+        // A directory record with an empty attestation server (vault clients).
+        assert!(named_servers(v(&[""])).is_err());
+        assert_eq!(named_servers(v(&["", "https://v"])).unwrap(), v(&["https://v"]));
     }
 }
