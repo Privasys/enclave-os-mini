@@ -50,10 +50,19 @@ pub const ATTESTATION_SERVERS: &str = match option_env!("PRIVASYS_PROFILE_ATTEST
     None => "https://as.privasys.org/verify",
 };
 
-/// The role claim and platform roles this build reads.
+/// The role claim this build reads.
 pub const ROLE_CLAIM: &str = "roles";
-pub const MANAGER_ROLE: &str = "privasys-platform:manager";
-pub const MONITORING_ROLE: &str = "privasys-platform:monitoring";
+/// The role names an `oidc` block carries when the host names none (the
+/// serde defaults of [`OidcConfig`]).
+const DEFAULT_MANAGER_ROLE: &str = "privasys-platform:manager";
+const DEFAULT_MONITORING_ROLE: &str = "privasys-platform:monitoring";
+
+/// The platform roles for an audience: `<audience>:manager` and
+/// `<audience>:monitoring` (`privasys-platform:manager` in production,
+/// `privasys-platform-test:manager` on dev).
+pub fn platform_roles(audience: &str) -> (String, String) {
+    (format!("{audience}:manager"), format!("{audience}:monitoring"))
+}
 
 /// The sealed-config entry that pins the audience a vault first started with.
 pub const AUDIENCE_PIN_KEY: &str = "core.oidc_audience";
@@ -74,7 +83,9 @@ pub fn base_attestation_servers() -> Vec<&'static str> {
 
 /// Checks the host's `oidc` block against this build and fills in the
 /// compiled key set. Refused: another issuer, an audience outside the
-/// compiled set, a key set other than the compiled one, or other role names.
+/// compiled set, a key set other than the compiled one, or role names other
+/// than the audience's ([`platform_roles`]). A block that names no roles
+/// carries the defaults and gets the audience's roles.
 pub fn check_oidc(cfg: &mut OidcConfig) -> Result<(), String> {
     if cfg.issuer != OIDC_ISSUER {
         return Err(format!("oidc issuer {:?} is not this build's ({OIDC_ISSUER})", cfg.issuer));
@@ -85,9 +96,14 @@ pub fn check_oidc(cfg: &mut OidcConfig) -> Result<(), String> {
     if !cfg.jwks_uri.is_empty() && cfg.jwks_uri != OIDC_JWKS_URI {
         return Err(format!("oidc jwks_uri {:?} is not this build's ({OIDC_JWKS_URI})", cfg.jwks_uri));
     }
-    if cfg.role_claim != ROLE_CLAIM || cfg.manager_role != MANAGER_ROLE || cfg.monitoring_role != MONITORING_ROLE {
+    let (manager, monitoring) = platform_roles(&cfg.audience);
+    let manager_ok = cfg.manager_role == manager || cfg.manager_role == DEFAULT_MANAGER_ROLE;
+    let monitoring_ok = cfg.monitoring_role == monitoring || cfg.monitoring_role == DEFAULT_MONITORING_ROLE;
+    if cfg.role_claim != ROLE_CLAIM || !manager_ok || !monitoring_ok {
         return Err("oidc role names are not this build's".to_string());
     }
+    cfg.manager_role = manager;
+    cfg.monitoring_role = monitoring;
     cfg.jwks_uri = OIDC_JWKS_URI.to_string();
     Ok(())
 }
@@ -165,6 +181,27 @@ mod tests {
         let mut c = oidc("https://privasys.id", "privasys-platform");
         c.manager_role = "anyone".into();
         assert!(check_oidc(&mut c).is_err());
+    }
+
+    #[test]
+    fn the_roles_are_the_audiences() {
+        let aud = audiences()[0];
+        let (manager, monitoring) = platform_roles(aud);
+        // Named by the host as the audience's roles (dev hosts do).
+        let mut c = oidc("https://privasys.id", aud);
+        c.manager_role = manager.clone();
+        c.monitoring_role = monitoring.clone();
+        check_oidc(&mut c).unwrap();
+        // Not named: the defaults become the audience's roles.
+        let mut c = oidc("https://privasys.id", aud);
+        check_oidc(&mut c).unwrap();
+        assert_eq!((c.manager_role, c.monitoring_role), (manager, monitoring));
+        // Another environment's roles are refused.
+        let other = if aud == "privasys-platform" { "privasys-platform-test" } else { "other" };
+        let mut c = oidc("https://privasys.id", aud);
+        c.manager_role = format!("{other}:manager");
+        assert!(check_oidc(&mut c).is_err());
+        assert_eq!(platform_roles("privasys-platform-test").0, "privasys-platform-test:manager");
     }
 
     #[test]
