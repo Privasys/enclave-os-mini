@@ -1529,6 +1529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-export-rules-unit"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "wasm-limits-unit"
 version = "0.1.0"
 dependencies = [

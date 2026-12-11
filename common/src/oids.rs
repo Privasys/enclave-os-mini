@@ -160,6 +160,16 @@ pub const APP_KEY_SOURCE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 6, 1];
 /// Workload Key Source (dotted-string).
 pub const APP_KEY_SOURCE_OID_STR: &str = "1.3.6.1.4.1.65230.6.1";
 
+/// Workload Key Exportable — `1.3.6.1.4.1.65230.6.2`: DER BOOLEAN, `01 01 FF`
+/// when a person (the key's owner, or a holder of the app's export role) may
+/// export the workload key, `01 01 00` when only the app's own enclave reads
+/// it. Published only from the key policy the runtime read over its attested
+/// connection to the vaults, for the key generation it opened; absent when the
+/// read failed. Readers treat absent or any other value as unknown.
+pub const APP_KEY_EXPORTABLE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 6, 2];
+/// Workload Key Exportable (dotted-string).
+pub const APP_KEY_EXPORTABLE_OID_STR: &str = "1.3.6.1.4.1.65230.6.2";
+
 // =========================================================================
 //  Arc 7, trust relationships
 // =========================================================================

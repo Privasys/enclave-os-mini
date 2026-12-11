@@ -330,6 +330,7 @@ fn rotate_vault_backed_key(
     renew: bool,
     source_oidc: Option<&(String, String)>,
     source_gone: &[String],
+    narrow: bool,
 ) -> Result<[u8; 32], String> {
     use crate::kek_material::{check_renewed, rewrap_dek};
     use crate::vaultkey;
@@ -362,6 +363,9 @@ fn rotate_vault_backed_key(
         )?;
         Some((renewal, left))
     };
+    if narrow && gone_plan.is_some() {
+        return Err("vaultkey: narrow: a move off gone members is not narrowed".into());
+    }
     let read_cfg = gone_plan.as_ref().map(|(_, left)| left).unwrap_or(old_cfg);
     // Old KEK: the key already exists, so export it (a grant is only needed to
     // CREATE). A policy denial here is the upgrade gate, not a first boot.
@@ -381,6 +385,7 @@ fn rotate_vault_backed_key(
             source_oidc,
             code_hash,
             app_id_slice,
+            narrow.then_some(new_grant),
         )?,
     };
     // New KEK: create the new generation with the platform-minted grant; on a
@@ -675,6 +680,12 @@ pub struct AppMeta {
     /// callers), which keeps the MR_ENCLAVE behaviour. See the MR_APP / promote-step-up design.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<[u8; 16]>,
+    /// Whether a person may export this app's vault key (OID 6.2), as read
+    /// from the key's policy over the attested connection when the key was
+    /// opened or rotated. `None`: not vault-backed, or the read failed, and
+    /// nothing is published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_exportable: Option<bool>,
     /// Vault-backed apps (Part 2): the enclave's sealed *selection* — which
     /// constellation vaults hold this app's KEK shares, plus the pins needed to
     /// reconstruct from them. Sensitive (it names the vaults), so it rides only
@@ -945,6 +956,7 @@ impl AppRegistry {
         // envelope-wrap the KV `encryption_key` under it (so data survives an
         // enclave upgrade); others keep the BYOK / generated key as before.
         let mut direct_branch = None;
+        let mut key_exportable = None;
         let (app_key, key_source, vault_config) = match &vault {
             Some(vb) => {
                 let (k, src, cfg, branch) =
@@ -952,6 +964,9 @@ impl AppRegistry {
                 // The lasting ACME account: the stored branch, or the one
                 // derived from today's KEK, stored now (the first load).
                 direct_branch = Some(lasting_direct_branch(&k, name, branch)?);
+                key_exportable =
+                    crate::vaultkey::read_key_exportable(&cfg, &vb.handle, &code_hash, app_id.as_ref().map(|a| a.as_slice()))
+                        .ok();
                 (k, src, Some(cfg))
             }
             None => match encryption_key {
@@ -1105,6 +1120,7 @@ impl AppRegistry {
             app_id,
             vault_config,
             vault_handle: vault.as_ref().map(|vb| vb.handle.clone()),
+            key_exportable,
             direct_branch,
             config_complete,
             dependencies,
@@ -1198,6 +1214,7 @@ impl AppRegistry {
         renew: bool,
         source_oidc: Option<(String, String)>,
         source_gone: &[String],
+        narrow: bool,
     ) -> Result<AppMeta, String> {
         let meta = self
             .known
@@ -1247,15 +1264,24 @@ impl AppRegistry {
             renew,
             source_oidc.as_ref(),
             source_gone,
+            narrow,
         )?;
 
         // Advance the sealed handle (the DEK is unchanged); on a migration the
         // sealed constellation selection advances with it.
+        let exportable_now = crate::vaultkey::read_key_exportable(
+            &target_cfg,
+            new_handle,
+            &code_hash,
+            app_id.as_ref().map(|a| a.as_slice()),
+        )
+        .ok();
         let source = format!("vault:{new_handle}");
         let updated = {
             let m = self.known.get_mut(name).expect("known checked above");
             m.vault_handle = Some(new_handle.to_string());
             m.key_source = source.clone();
+            m.key_exportable = exportable_now;
             // The ACME account does not follow the KEK: it is the one stored
             // in the runtime table under the (unchanged) DEK, set at load. A
             // rotation gives a fresh KEK, and with it a fresh derived branch,

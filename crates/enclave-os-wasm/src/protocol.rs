@@ -259,6 +259,12 @@ pub struct WasmRotateKey {
     /// members marked lost. Absent or empty: every member is read as before.
     #[serde(default)]
     pub source_gone: Option<Vec<String>>,
+    /// With `renew`: ask the target vaults to take the new grant's (narrower)
+    /// policy instead of carrying the current one verbatim. Every target vault
+    /// must publish `carry-narrow-v1`, and the new policy must still let this
+    /// app read its key; the vaults refuse anything wider than the current one.
+    #[serde(default)]
+    pub narrow: bool,
 }
 
 /// Host-driven billing freeze command.

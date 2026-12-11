@@ -82,6 +82,7 @@ pub mod sovereign_seal;
 #[cfg(target_vendor = "teaclave")]
 pub mod sgx_platform;
 pub mod vaultkey;
+pub mod export_rules;
 pub mod wasi;
 pub mod wasm_docs;
 
@@ -2073,6 +2074,7 @@ impl EnclaveModule for WasmModule {
                         _ => None,
                     },
                     rot.source_gone.as_deref().unwrap_or(&[]),
+                    rot.narrow,
                 )
             };
             let mgmt_result = match result {
@@ -2383,6 +2385,15 @@ fn build_app_identity(meta: &AppMeta) -> AppIdentity {
             key: format!("wasm.{}.configuration_hash", meta.name),
             value: ch.to_vec(),
             oid: Some(enclave_os_common::oids::APP_CONFIGURATION_HASH_OID),
+        });
+    }
+    // Who may export the app's vault key (OID 6.2), from the policy read over
+    // the attested connection; nothing when it could not be read.
+    if let Some(exportable) = meta.key_exportable {
+        config.push(ConfigEntry {
+            key: format!("wasm.{}.key_exportable", meta.name),
+            value: vec![0x01, 0x01, if exportable { 0xff } else { 0x00 }],
+            oid: Some(enclave_os_common::oids::APP_KEY_EXPORTABLE_OID),
         });
     }
     // MR_APP: bind this app's leaf to its platform-assigned app-id (OID 4.1).

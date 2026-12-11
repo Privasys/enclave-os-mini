@@ -242,6 +242,10 @@ enum VaultRequest {
         carried_exportable: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         carried_key_type: Option<serde_json::Value>,
+        /// With a carried policy: take the grant's policy instead, which the
+        /// vault accepts only if it allows nothing the carried one did not.
+        #[serde(skip_serializing_if = "is_false")]
+        narrow: bool,
     },
     GetPolicy {
         handle: String,
@@ -295,7 +299,16 @@ struct PolicyResp {
 struct VaultIdentityResp {
     member_id: String,
     billing_id: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// The capability a vault build publishes when it accepts a narrowed carry.
+pub const CAPABILITY_CARRY_NARROW: &str = "carry-narrow-v1";
 
 /// Where a new generation's policy comes from (formats §9), sent with its
 /// `CreateKey`: the predecessor on the same vaults, or the policy carried
@@ -307,6 +320,8 @@ pub struct Renewal {
     source_billing_id: Option<String>,
     carried_exportable: Option<bool>,
     carried_key_type: Option<serde_json::Value>,
+    /// Ask the vault to take the grant's (narrower) policy.
+    narrow: bool,
 }
 
 /// The source key's type and exportable flag, from EVERY source vault, which
@@ -507,6 +522,8 @@ pub fn confirm_own_creator(
 struct ConstellationIdentity {
     members: Vec<String>,
     billing_id: String,
+    /// Every member publishes [`CAPABILITY_CARRY_NARROW`].
+    narrow_capable: bool,
 }
 
 /// Send one request and return the decoded response. A vault that does not
@@ -548,6 +565,7 @@ fn constellation_identity(
     let mut members = Vec::new();
     let mut billing: Option<String> = None;
     let mut v1 = 0usize;
+    let mut narrow_capable = true;
     for ep in &cfg.endpoints {
         match call_vault_response(ep, &VaultRequest::GetVaultIdentity, &root_store, &policy)? {
             None => v1 += 1,
@@ -562,6 +580,7 @@ fn constellation_identity(
                         return Err("vaultkey: the constellation's vaults disagree on billing".into())
                     }
                 }
+                narrow_capable &= id.capabilities.iter().any(|c| c == CAPABILITY_CARRY_NARROW);
                 members.push(id.member_id);
             }
         }
@@ -580,6 +599,7 @@ fn constellation_identity(
     Ok(Some(ConstellationIdentity {
         members,
         billing_id: billing.unwrap_or_default(),
+        narrow_capable,
     }))
 }
 
@@ -656,12 +676,44 @@ pub fn plan_renewal(
     source_oidc: Option<&(String, String)>,
     code_hash: &[u8],
     app_id: Option<&[u8]>,
+    narrow_grant: Option<&str>,
 ) -> Result<Option<Renewal>, String> {
     let Some(target) = constellation_identity(new_cfg, code_hash, app_id)? else {
+        if narrow_grant.is_some() {
+            return Err("vaultkey: narrow: the target vaults predate the renewal protocol".into());
+        }
         return Ok(None);
     };
+    // A narrowed renewal: every target member must accept it (else members
+    // would end up with different policies), the grant's policy must still
+    // let this enclave read its key, and it always carries the source policy
+    // with its predecessor, which is what the vault narrows against.
+    let narrow = match narrow_grant {
+        None => false,
+        Some(grant) => {
+            if !renew {
+                return Err("vaultkey: narrow: only a renewal is narrowed".into());
+            }
+            if target.narrow_capable {
+                let own = enclave_os_egress::enclave_self_mrenclave()
+                    .ok_or("vaultkey: this enclave's own measurement is unavailable")?;
+                check_narrowed_grant(grant, &own)?;
+                true
+            } else {
+                // An older build drops the unknown field and keeps the
+                // carried policy: narrowing on some members only would leave
+                // the group with different policies. Renew the whole group
+                // without it (Security).
+                enclave_os_common::enclave_log_info!(
+                    "vaultkey: {}: not every target vault accepts a narrowed carry; renewing without narrowing",
+                    old_handle
+                );
+                false
+            }
+        }
+    };
     let source = constellation_identity(old_cfg, code_hash, app_id)?;
-    if renew && source.as_ref().map(|s| &s.members) == Some(&target.members) {
+    if renew && !narrow && source.as_ref().map(|s| &s.members) == Some(&target.members) {
         return Ok(Some(Renewal {
             predecessor: Some(old_handle.to_string()),
             policy: None,
@@ -669,6 +721,7 @@ pub fn plan_renewal(
             source_billing_id: None,
             carried_exportable: None,
             carried_key_type: None,
+            narrow: false,
         }));
     }
     let source_billing_id = match (&source, source_oidc) {
@@ -694,6 +747,7 @@ pub fn plan_renewal(
         source_billing_id: Some(source_billing_id),
         carried_exportable: Some(exportable),
         carried_key_type: Some(key_type),
+        narrow,
     }))
 }
 
@@ -966,6 +1020,7 @@ pub fn plan_gone_move(
         source_billing_id: Some(source.billing_id),
         carried_exportable: Some(exportable),
         carried_key_type: Some(key_type),
+        narrow: false,
     })
 }
 
@@ -1148,6 +1203,7 @@ pub fn resolve_or_provision(
                     source_billing_id: renewal.and_then(|r| r.source_billing_id.clone()),
                     carried_exportable: renewal.and_then(|r| r.carried_exportable),
                     carried_key_type: renewal.and_then(|r| r.carried_key_type.clone()),
+                    narrow: renewal.is_some_and(|r| r.narrow),
                 },
                 &root_store,
                 &policy,
@@ -1229,6 +1285,72 @@ pub fn read_policy_measurements(
         ));
     }
     Ok(set)
+}
+
+/// Whether a person may export `handle` (OID 6.2), from the policy each vault
+/// of `cfg` returns over the app's attested connection. Every member that
+/// answers must agree, and at least the group's threshold must answer;
+/// otherwise an error, and the caller publishes nothing rather than a guess.
+pub fn read_key_exportable(
+    cfg: &VaultConfig,
+    handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<bool, String> {
+    let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
+        .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
+    let policy = build_ratls_policy(cfg, code_hash, app_id)?;
+    let mut seen: Option<bool> = None;
+    let mut answered = 0usize;
+    for ep in &cfg.endpoints {
+        let Ok(Some(vr)) = call_vault_response(
+            ep,
+            &VaultRequest::GetPolicy { handle: handle.into() },
+            &root_store,
+            &policy,
+        ) else {
+            continue;
+        };
+        if vr.error.is_some() {
+            continue;
+        }
+        let Some(p) = vr.policy else { continue };
+        answered += 1;
+        let here = crate::export_rules::person_may_export(&p.policy);
+        match seen {
+            None => seen = Some(here),
+            Some(s) if s == here => {}
+            Some(_) => return Err(format!("vaultkey: the vaults disagree on who may export {handle:?}")),
+        }
+    }
+    if answered < cfg.threshold.max(1) {
+        return Err(format!(
+            "vaultkey: only {answered} vault(s) returned the policy of {handle:?}, fewer than the threshold"
+        ));
+    }
+    seen.ok_or_else(|| format!("vaultkey: no vault returned the policy of {handle:?}"))
+}
+
+/// Before a narrowed renewal: the grant's policy must keep rule 0 (the app
+/// reading its own key: `ExportKey` for `AnyTee`, no conditions) and still
+/// accept this enclave's own measurement, or the app would lock itself out.
+/// The vault checks that the policy narrows the carried one; this checks that
+/// it is not narrowed past the app.
+pub fn check_narrowed_grant(grant: &str, own_mrenclave: &[u8]) -> Result<(), String> {
+    use base64::Engine;
+    let payload = grant
+        .split('.')
+        .nth(1)
+        .ok_or("vaultkey: narrow: the grant is not a JWT")?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .map_err(|e| format!("vaultkey: narrow: grant payload: {e}"))?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("vaultkey: narrow: grant payload: {e}"))?;
+    let policy = claims
+        .get("policy")
+        .ok_or("vaultkey: narrow: the grant carries no policy")?;
+    crate::export_rules::check_narrowed_policy(policy, own_mrenclave)
 }
 
 /// Collect `principals.tees[].Tee.measurements[]` into `set`, TEE-typed
@@ -1631,3 +1753,4 @@ mod renewal_tests {
         assert_eq!(serde_json::to_string(&VaultRequest::GetVaultIdentity).unwrap(), r#""GetVaultIdentity""#);
     }
 }
+

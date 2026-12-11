@@ -18,6 +18,7 @@ members = [
     "tests/replay-sign-unit",
     "tests/prehash-sign-unit",
     "tests/wasm-metrics-unit",
+    "tests/wasm-export-rules-unit",
 ]
 exclude = [
     "enclave",
