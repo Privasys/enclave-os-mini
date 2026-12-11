@@ -217,9 +217,23 @@ impl wit::Host for AppContext {
         let ratls_policy = match req.ratls.map(build_ratls_policy).transpose()? {
             Some(mut pol) => {
                 pol.dependencies = self.pinned_dependencies.clone();
-                pol.attestation_servers = enclave_os_common::attestation_servers::servers_for_peer(
-                    core::mem::take(&mut pol.attestation_servers),
-                )?;
+                let extra = core::mem::take(&mut pol.attestation_servers);
+                // The enclave contacts an app-added server on the app's
+                // behalf, so it must pass the app's @egress allowlist like
+                // any other destination; the enclave's own servers need not.
+                if let Some(ref allow) = self.egress {
+                    let own = enclave_os_common::attestation_servers::server_urls();
+                    for url in extra.iter().filter(|u| !u.trim().is_empty() && !own.contains(u)) {
+                        let (host, port, _) = client::parse_url(url)?;
+                        if !enclave_os_common::egress_policy::allows(allow, &host, port) {
+                            return Err(format!(
+                                "attestation server {host}:{port} is not in this app's @egress allowlist"
+                            ));
+                        }
+                    }
+                }
+                pol.attestation_servers =
+                    enclave_os_common::attestation_servers::servers_for_peer(extra)?;
                 Some(pol)
             }
             None => None,
