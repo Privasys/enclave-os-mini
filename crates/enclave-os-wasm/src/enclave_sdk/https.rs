@@ -209,10 +209,20 @@ impl wit::Host for AppContext {
         // Inject the app's runtime-owned attested-dependency set (from sealed
         // metadata, never the app request) so a connection to a declared
         // dependency is verified fail-closed against its pinned identity.
-        let ratls_policy = req.ratls.map(build_ratls_policy).transpose()?.map(|mut pol| {
-            pol.dependencies = self.pinned_dependencies.clone();
-            pol
-        });
+        // The peer's quote is always confirmed by an attestation server: the
+        // app's own list when it names one, otherwise this enclave's. With
+        // neither, the quote would only be parsed, and a forged quote with the
+        // pinned measurements would pass, so the request is refused.
+        let ratls_policy = match req.ratls.map(build_ratls_policy).transpose()? {
+            Some(mut pol) => {
+                pol.dependencies = self.pinned_dependencies.clone();
+                pol.attestation_servers = enclave_os_common::attestation_servers::servers_for_peer(
+                    core::mem::take(&mut pol.attestation_servers),
+                )?;
+                Some(pol)
+            }
+            None => None,
+        };
         let custom_store = build_custom_root_store(req.ca_roots_der)?;
 
         let root_store: &RootCertStore = match &custom_store {

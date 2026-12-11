@@ -16,6 +16,7 @@
 //! via OID `1.3.6.1.4.1.65230.2.7` in RA-TLS certificates.
 
 use std::sync::RwLock;
+use std::string::String;
 use std::vec::Vec;
 
 use ring::digest;
@@ -133,4 +134,71 @@ pub fn hash() -> Option<[u8; 32]> {
 /// Canonical (sorted, newline-joined) URL list, or `None` if empty.
 pub fn canonical_form() -> Option<Vec<u8>> {
     SERVERS.read().unwrap().canonical.clone()
+}
+
+/// The attestation servers that must confirm a peer's quote on an outgoing
+/// RA-TLS connection: the caller's own list when it names any, otherwise this
+/// enclave's configured servers.
+///
+/// Never empty. Without an attestation server a quote is only parsed, so a
+/// forged quote carrying the expected measurements would pass; a connection
+/// that has no server to ask is refused instead.
+pub fn servers_for_peer(requested: Vec<String>) -> Result<Vec<String>, String> {
+    pick_servers(requested, server_urls())
+}
+
+/// [`servers_for_peer`] with this enclave's list passed in. Blank entries
+/// count as absent.
+pub fn pick_servers(requested: Vec<String>, own: Vec<String>) -> Result<Vec<String>, String> {
+    fn named(list: Vec<String>) -> Vec<String> {
+        list.into_iter().filter(|s| !s.trim().is_empty()).collect()
+    }
+    let requested = named(requested);
+    if !requested.is_empty() {
+        return Ok(requested);
+    }
+    let own = named(own);
+    if !own.is_empty() {
+        return Ok(own);
+    }
+    Err(String::from(
+        "no attestation server to verify the peer's quote with: refusing the connection",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_servers;
+    use std::string::{String, ToString};
+    use std::vec;
+    use std::vec::Vec;
+
+    fn v(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_callers_servers_are_used_when_it_names_any() {
+        assert_eq!(pick_servers(v(&["https://a"]), v(&["https://own"])).unwrap(), v(&["https://a"]));
+    }
+
+    #[test]
+    fn the_enclaves_own_servers_are_used_when_the_caller_names_none() {
+        // A WASM app's RA-TLS request without servers, or a cluster peer check.
+        assert_eq!(pick_servers(Vec::new(), v(&["https://own"])).unwrap(), v(&["https://own"]));
+    }
+
+    #[test]
+    fn no_server_anywhere_is_refused() {
+        assert!(pick_servers(Vec::new(), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn blank_entries_count_as_absent() {
+        // A directory record with an empty attestation server.
+        assert!(pick_servers(v(&[""]), Vec::new()).is_err());
+        assert!(pick_servers(v(&["  "]), v(&[""])).is_err());
+        assert_eq!(pick_servers(v(&[""]), v(&["https://own"])).unwrap(), v(&["https://own"]));
+        assert_eq!(pick_servers(vec![String::new(), "https://a".to_string()], Vec::new()).unwrap(), v(&["https://a"]));
+    }
 }

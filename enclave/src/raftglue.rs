@@ -709,7 +709,8 @@ impl RaftGlue {
 
     #[cfg(feature = "egress")]
     fn verify_peer_quote(&self, quote: &[u8]) -> Result<(), String> {
-        let servers = enclave_os_common::attestation_servers::server_urls();
+        // Never an empty list: without a server the quote is only parsed.
+        let servers = enclave_os_common::attestation_servers::servers_for_peer(Vec::new())?;
         let responses =
             enclave_os_egress::attestation::verify_quote_statuses(&quote, &servers)?;
         for resp in &responses {
