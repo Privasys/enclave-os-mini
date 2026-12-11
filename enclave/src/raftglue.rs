@@ -661,17 +661,13 @@ impl RaftGlue {
     /// attestation servers (signature chain to the Intel root, QE
     /// identity, PCK CRL, DEBUG — everything the hardened AS checks)
     /// and gate the reported `tcbStatus` + AS-verified MRENCLAVE.
-    /// No servers configured = pass (peerlink's local challenge-mode
-    /// checks are then the only measurement gate — configure
-    /// attestation servers in any real deployment). Requires egress; a
-    /// build without it skips (and cannot configure servers anyway).
+    /// No servers configured = refused (`verify_peer_quote`): a quote that
+    /// is only parsed could be forged with the expected measurements.
+    /// Requires egress; a build without it skips (and cannot configure
+    /// servers anyway).
     fn verify_peer(&mut self, cid: u32) -> bool {
         #[cfg(feature = "egress")]
         {
-            let servers = enclave_os_common::attestation_servers::server_urls();
-            if servers.is_empty() {
-                return true;
-            }
             let Some(cert) = self.link.peer_cert_der(cid) else {
                 enclave_log_error!("raft: peer conn {} has no certificate", cid);
                 return false;
