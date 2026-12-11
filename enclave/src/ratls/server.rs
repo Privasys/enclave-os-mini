@@ -1413,9 +1413,10 @@ fn handle_session_bootstrap(
 /// workload digest of the app the bootstrap is for.
 ///
 /// The trusted IdP keys come over egress HTTPS (WebPKI roots) from the
-/// issuer pinned in the measured OIDC config — the same trust path JWT
-/// verification uses. Without the `wasm`/egress feature there is no
-/// trusted key source and the voucher is rejected: unlike the JWT
+/// identity provider compiled into this build (platform_profile, whose
+/// audience is chosen at the first start and pinned in the sealed config):
+/// the same trust path JWT verification uses. Without the `wasm`/egress
+/// feature there is no trusted key source and the voucher is rejected: unlike the JWT
 /// fallback (which only gates role checks), accepting an unverified
 /// voucher would mint an authenticated session.
 fn verify_encauth_request(

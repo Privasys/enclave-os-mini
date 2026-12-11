@@ -250,7 +250,7 @@ The enclave's own outbound client (`https_fetch` / `https_fetch_async` with an `
 7. Measurements: MRENCLAVE and MRSIGNER (SGX) or MRTD (TDX) must match the policy values that are set.
 8. `report_data` in the quote must equal the value predicted from the leaf's SPKI and the evidence.
 9. If the policy carries an attested dependency set and the peer's leaf carries an app id (OID 4.1) that the set pins, the peer's measurement and required OIDs must match that entry (fail closed). A peer whose app id is not a declared dependency is governed by the ordinary policy only.
-10. The quote is sent to each attestation server and **all** must confirm it; each reported TCB status must be acceptable under the policy (`Revoked` is always refused). Every listed server is asked, none is skipped, and the connection is refused if any of them cannot be reached, returns something other than a valid verdict, or does not confirm the quote; this holds for every RA-TLS client in the enclave (`attestation::verify_quote_for_platforms`). The servers are always this enclave's own, plus any a WASM app adds to its RA-TLS request; an app can add servers but never remove the enclave's. An enclave with no attestation server of its own refuses the connection, even when the app names some, because the quote would otherwise be confirmed only by servers the app chose, or only parsed and so open to a forgery with the expected measurements. Cluster peer checks use the enclave's own servers by the same rule (`attestation_servers::servers_for_peer`), and the vault clients refuse a vault group that names no attestation server.
+10. The quote is sent to each attestation server and **all** must confirm it; each reported TCB status must be acceptable under the policy (`Revoked` is always refused). Every listed server is asked, none is skipped, and the connection is refused if any of them cannot be reached, returns something other than a valid verdict, or does not confirm the quote; this holds for every RA-TLS client in the enclave (`attestation::verify_quote_for_platforms`). The servers are always this enclave's own, plus any a WASM app adds to its RA-TLS request; an app can add servers but never remove the enclave's. An enclave with no attestation server of its own refuses the connection, even when the app names some, because the quote would otherwise be confirmed only by servers the app chose, or only parsed and so open to a forgery with the expected measurements. Cluster peer checks use the enclave's own servers by the same rule (`attestation_servers::servers_for_peer`), and the vault clients refuse a vault group that names no attestation server. The enclave's own list always includes the servers compiled into the build (see [What a build fixes](#what-a-build-fixes)), and the requests to every attestation server are checked against the compiled web roots, never the host's egress CA bundle.
 11. If the server answered `client_evidence: "required"`, present the client's own evidence (see below). A policy without a client identity fails here.
 
 In `mock` builds, a mock quote skips steps 7 to 9 and the attestation servers.
@@ -347,6 +347,7 @@ Every Privasys extension is non-critical. The extension value (the content of `e
 | `1.3.6.1.4.1.65230.2.2` | Egress CA Bundle Hash | 32-byte SHA-256 of the egress CA bundle (PEM) | Egress module, on the enclave-wide leaf, when a bundle is configured |
 | `1.3.6.1.4.1.65230.2.3` | Attestation Servers Hash | 32-byte SHA-256 of the sorted, newline-joined attestation server URL list | Core, on the enclave-wide leaf, when servers are configured |
 | `1.3.6.1.4.1.65230.2.4` | Combined Workloads Hash | 32-byte SHA-256 over every app's name and code hash, sorted by name | WASM module, on the enclave-wide leaf, when at least one app is known |
+| `1.3.6.1.4.1.65230.2.8` | Identity Provider Hash | 32-byte SHA-256 of the issuer, one newline (0x0A) and the audience the enclave verifies bearers with, UTF-8, no trailing newline: for example SHA-256("https://privasys.id\nprivasys-platform") | Core, on the enclave-wide leaf, when an identity provider is configured |
 
 ### Arc 3, platform keys and state
 
@@ -434,6 +435,7 @@ The enclave-wide tree is built once, in `finalize_and_run` ([`enclave/src/ecall.
 | 0 | `core.ca_cert` | Intermediary CA certificate (DER) |
 | 1 | `core.attestation_servers` | Canonical attestation server URL list (sorted, newline-joined), or absent |
 | then | `<module>.<key>` | Leaves from each module's `config_leaves()`, in module registration order |
+| last | `core.oidc` | The identity provider: issuer, one newline, audience (the input OID 2.8 hashes), or absent |
 
 Leaves contributed by the modules in this repository include:
 
@@ -451,6 +453,15 @@ root = SHA-256( leaf_hash_0 || leaf_hash_1 || … || leaf_hash_N )
 ```
 
 The tree is finalised once per enclave start and not recomputed afterwards. Changes made at runtime (an app loaded later, a new attestation server list) are reflected in the OIDs that are recomputed per certificate (2.3, 2.4, 3.2 and the per-app leaves), not in the enclave-wide root, until the next start.
+
+### What a build fixes
+
+Some inputs are not left to the host, because a host that could change them would change who the enclave trusts. They are compiled into the build ([`common/src/platform_profile.rs`](../common/src/platform_profile.rs)), so they are part of MRENCLAVE:
+
+- **The identity provider.** The issuer (`https://privasys.id`), its key set (`https://privasys.id/jwks`, fetched with the compiled web roots) and the role names. The host chooses the audience, but only among the build's (`privasys-platform` and `privasys-platform-test`), and the first start pins the chosen audience in the sealed configuration, so a later start with another audience is refused. A start with another issuer, key set or role names is refused too. A vault refuses to start without an identity provider. The provider in use is shown by OID `1.3.6.1.4.1.65230.2.8` and the `core.oidc` leaf.
+- **The base attestation servers.** `https://as.privasys.org/verify` must be in the host's `--attestation-servers` list; the host may add servers, and all of them must confirm a quote (step 10), but a start that leaves the build's server out, or whose list is malformed or has a blank entry, is refused.
+
+A private deployment that trusts its own identity provider or attestation servers builds its own profile, by setting `PRIVASYS_PROFILE_OIDC_ISSUER`, `PRIVASYS_PROFILE_OIDC_JWKS_URI`, `PRIVASYS_PROFILE_OIDC_AUDIENCES` and `PRIVASYS_PROFILE_ATTESTATION_SERVERS` at build time. Its enclaves then have their own MRENCLAVE, which its clients pin.
 
 See [Auditable Configuration](auditable-config.md) for how to compute expected leaf values.
 

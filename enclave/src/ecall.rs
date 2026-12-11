@@ -318,6 +318,11 @@ pub fn finalize_and_run(_config: &EnclaveConfig, sealed_cfg: &SealedConfig) -> i
             tree.push(leaf.name, leaf.data.as_deref());
         }
 
+        // Core leaf, appended last so earlier positions keep their place:
+        // the identity provider (issuer, newline, audience), or absent.
+        let idp = crate::idp_binding();
+        tree.push("core.oidc", idp.as_deref());
+
         tree.finalize()
     };
     enclave_log_info!("Config Merkle root: {}", hex_encode(&merkle_root));
@@ -567,13 +572,29 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
         },
     });
 
-    let (config, sealed_cfg) = match init_enclave(config_json, config_len) {
+    let (mut config, mut sealed_cfg) = match init_enclave(config_json, config_len) {
         Ok(pair) => pair,
         Err(code) => return code,
     };
 
     // ── OIDC configuration (global, used by auth layer) ──────────────
-    if let Some(ref oidc) = config.oidc {
+    // The identity provider is this build's (platform_profile): the host
+    // chooses an audience among the compiled ones, and the first start pins
+    // it in the sealed config, so a restart cannot switch it.
+    if let Some(ref mut oidc) = config.oidc {
+        use enclave_os_common::platform_profile as profile;
+        if let Err(e) = profile::check_oidc(oidc) {
+            enclave_log_error!("OIDC refused: {}", e);
+            return -13;
+        }
+        match profile::check_audience_pin(sealed_cfg.get_module_data(profile::AUDIENCE_PIN_KEY), &oidc.audience) {
+            Ok(Some(pin)) => sealed_cfg.set_module_data(profile::AUDIENCE_PIN_KEY, pin),
+            Ok(None) => {}
+            Err(e) => {
+                enclave_log_error!("OIDC refused: {}", e);
+                return -13;
+            }
+        }
         enclave_log_info!(
             "OIDC enabled: issuer={}, audience={}",
             oidc.issuer, oidc.audience
@@ -581,6 +602,13 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
         crate::set_oidc_config(oidc.clone());
         enclave_os_common::oidc::set_global_oidc_config(oidc.clone());
     } else {
+        // A vault authorises people only through its identity provider.
+        #[cfg(feature = "vault")]
+        {
+            enclave_log_error!("OIDC refused: a vault needs its identity provider (--oidc-issuer, --oidc-audience)");
+            return -13;
+        }
+        #[cfg(not(feature = "vault"))]
         enclave_log_info!("OIDC not configured — auth layer disabled");
     }
 
@@ -591,11 +619,27 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
     {
         use enclave_os_common::protocol::AttestationServer;
 
-        let servers: Vec<AttestationServer> = config
-            .extra
-            .get("attestation_servers")
-            .map(|v| serde_json::from_value(v.clone()).unwrap_or_default())
-            .unwrap_or_default();
+        // This build's servers must be listed; the host may add others. A
+        // missing, malformed or blank list stops the enclave: without its
+        // servers it would only refuse every quote it is asked to check.
+        let servers: Vec<AttestationServer> = match config.extra.get("attestation_servers") {
+            Some(v) => match serde_json::from_value(v.clone()) {
+                Ok(list) => list,
+                Err(e) => {
+                    enclave_log_error!("attestation_servers: malformed list: {}", e);
+                    return -14;
+                }
+            },
+            None => Vec::new(),
+        };
+        #[cfg(feature = "egress")]
+        {
+            let urls: Vec<String> = servers.iter().map(|s| s.url.clone()).collect();
+            if let Err(e) = enclave_os_common::platform_profile::check_attestation_servers(&urls) {
+                enclave_log_error!("{} (--attestation-servers)", e);
+                return -14;
+            }
+        }
 
         let (count, hash) = enclave_os_common::attestation_servers::init(servers);
         if count > 0 {

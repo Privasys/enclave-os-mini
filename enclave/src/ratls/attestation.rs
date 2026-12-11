@@ -141,6 +141,10 @@ pub fn generate_ratls_certificate(
     if let Some(h) = enclave_os_common::attestation_servers::hash() {
         extensions.push((enclave_os_common::oids::ATTESTATION_SERVERS_HASH_OID, h.to_vec()));
     }
+    if let Some(binding) = crate::idp_binding() {
+        let h = ring::digest::digest(&ring::digest::SHA256, &binding);
+        extensions.push((enclave_os_common::oids::IDP_HASH_OID, h.as_ref().to_vec()));
+    }
     for oid in &crate::modules::collect_module_oids() {
         extensions.push((oid.oid, oid.value.clone()));
     }

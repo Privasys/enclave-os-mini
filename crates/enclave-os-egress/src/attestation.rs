@@ -63,7 +63,6 @@ use base64::Engine;
 use serde::Deserialize;
 
 use crate::client;
-use crate::root_store;
 
 // ---------------------------------------------------------------------------
 //  Constants
@@ -220,11 +219,9 @@ pub fn verify_quote_for_platforms(
         return Ok(Vec::new());
     }
 
-    let store = root_store().ok_or_else(|| {
-        "attestation verification requires the egress CA bundle \
-         (EgressModule must be initialised before vault verification)"
-            .to_string()
-    })?;
+    // The compiled web roots, never the host's egress CA bundle: a CA the
+    // host added there must not be able to answer for an attestation server.
+    let store = client::mozilla_root_store();
 
     // Base64-encode the raw quote for the JSON request body.
     let quote_b64 = STANDARD.encode(evidence);

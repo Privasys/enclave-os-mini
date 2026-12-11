@@ -19,6 +19,7 @@ pub mod hex;
 pub mod modules;
 pub mod ocall;
 pub mod oids;
+pub mod platform_profile;
 pub mod protocol;
 pub mod queue;
 pub mod quote;

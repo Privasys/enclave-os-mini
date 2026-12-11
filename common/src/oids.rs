@@ -87,6 +87,16 @@ pub const COMBINED_WORKLOADS_HASH_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 2, 4]
 /// Combined Workloads Hash (dotted-string).
 pub const COMBINED_WORKLOADS_HASH_OID_STR: &str = "1.3.6.1.4.1.65230.2.4";
 
+/// Identity Provider Hash — `1.3.6.1.4.1.65230.2.8`: 32-byte SHA-256 of the
+/// issuer, a newline (0x0A) and the audience the enclave verifies bearers
+/// with (UTF-8, no trailing newline), for example
+/// SHA-256("https://privasys.id\nprivasys-platform"). The issuer is compiled
+/// into the build; the audience is one of the build's and is pinned at the
+/// first start. Absent when no identity provider is configured.
+pub const IDP_HASH_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 2, 8];
+/// Identity Provider Hash (dotted-string).
+pub const IDP_HASH_OID_STR: &str = "1.3.6.1.4.1.65230.2.8";
+
 // =========================================================================
 //  Arc 3, platform keys and state
 // =========================================================================
