@@ -50,7 +50,7 @@
 //! Attestation server URLs and bearer tokens are managed centrally by
 //! the enclave core (see [`enclave_os_common::attestation_servers`]).
 //! The URL list is hashed into the config Merkle tree and exposed via
-//! a dedicated X.509 OID (`1.3.6.1.4.1.65230.2.7`), making the
+//! a dedicated X.509 OID (`1.3.6.1.4.1.65230.2.3`), making the
 //! configuration auditable by remote verifiers.  Other modules (e.g. the
 //! vault) access the configured servers via
 //! [`enclave_os_common::attestation_servers::server_urls()`].

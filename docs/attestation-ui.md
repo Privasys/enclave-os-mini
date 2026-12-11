@@ -88,8 +88,8 @@ Enclave-wide configuration attestation. These prove the enclave's runtime state:
 |-----|-------|-------------|
 | `1.3.6.1.4.1.65230.1.1` | Config Merkle Root | Hash of the enclave configuration tree. Changes if any config parameter is modified. |
 | `1.3.6.1.4.1.65230.2.1` | Egress CA Hash | Hash of the CA certificate used for egress TLS connections from the enclave. |
-| `1.3.6.1.4.1.65230.2.5` | Combined Workloads Hash | Aggregate hash of **all loaded WASM workloads**. Proves which code is running across all apps. |
-| `1.3.6.1.4.1.65230.2.7` | Attestation Servers Hash | Hash of the attestation server list the enclave trusts for quote verification. |
+| `1.3.6.1.4.1.65230.2.4` | Combined Workloads Hash | Aggregate hash of **all loaded WASM workloads**. Proves which code is running across all apps. |
+| `1.3.6.1.4.1.65230.2.3` | Attestation Servers Hash | Hash of the attestation server list the enclave trusts for quote verification. |
 
 ### 7. Workload Attestation Extensions (OIDs 3.x)
 
@@ -173,7 +173,7 @@ The attestation UI enables **zero-trust verification** with the following guaran
   },
   "extensions": [
     { "oid": "1.3.6.1.4.1.65230.1.1", "label": "Config Merkle Root", "value_hex": "..." },
-    { "oid": "1.3.6.1.4.1.65230.2.5", "label": "Combined Workloads Hash", "value_hex": "..." }
+    { "oid": "1.3.6.1.4.1.65230.2.4", "label": "Combined Workloads Hash", "value_hex": "..." }
   ],
   "app_extensions": [
     { "oid": "1.3.6.1.4.1.65230.3.1", "label": "Workload Config Merkle Root", "value_hex": "..." },

@@ -263,7 +263,7 @@ This is a **core** operation — it is handled at the same level as Readyz,
 Status, and Metrics, not inside a module.
 
 Changes take effect immediately: the attestation servers hash OID
-(`1.3.6.1.4.1.65230.2.7`) in subsequent RA-TLS certificates will
+(`1.3.6.1.4.1.65230.2.3`) in subsequent RA-TLS certificates will
 reflect the new canonical URL list.
 
 The enclave sends bearer tokens as `Authorization: Bearer <token>` when

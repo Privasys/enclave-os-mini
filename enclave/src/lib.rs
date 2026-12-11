@@ -144,7 +144,7 @@ pub fn oidc_config() -> Option<&'static enclave_os_common::oidc::OidcConfig> {
 }
 
 /// The identity provider binding (issuer, newline, audience) the enclave
-/// verifies bearers with, for OID `1.3.6.1.4.1.65230.2.8` and the `core.oidc`
+/// verifies bearers with, for OID `1.3.6.1.4.1.65230.2.5` and the `core.oidc`
 /// config leaf. `None` when no identity provider is configured.
 pub fn idp_binding() -> Option<std::vec::Vec<u8>> {
     oidc_config().map(|c| enclave_os_common::platform_profile::idp_binding(&c.issuer, &c.audience))

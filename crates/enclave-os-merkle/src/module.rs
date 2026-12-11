@@ -29,7 +29,7 @@
 //! ## Certificate OID
 //!
 //! `custom_oids` exposes `root ‖ version` under
-//! `1.3.6.1.4.1.65230.2.6`, recomputed per certificate generation.
+//! `1.3.6.1.4.1.65230.3.2`, recomputed per certificate generation.
 
 use std::sync::Mutex;
 

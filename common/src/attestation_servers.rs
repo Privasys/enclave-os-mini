@@ -13,7 +13,7 @@
 //! The canonical form is the sorted, newline-joined URL list (tokens
 //! are excluded — they are runtime secrets and must never enter the
 //! Merkle tree).  The SHA-256 hash of this canonical form is exposed
-//! via OID `1.3.6.1.4.1.65230.2.7` in RA-TLS certificates.
+//! via OID `1.3.6.1.4.1.65230.2.3` in RA-TLS certificates.
 
 use std::sync::RwLock;
 use std::string::String;

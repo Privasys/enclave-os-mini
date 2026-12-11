@@ -171,8 +171,8 @@ interface https {
     /// Common Privasys OIDs:
     /// - `1.3.6.1.4.1.65230.1.1` — config Merkle root
     /// - `1.3.6.1.4.1.65230.2.1` — egress CA bundle hash
-    /// - `1.3.6.1.4.1.65230.2.5` — combined WASM apps hash
-    /// - `1.3.6.1.4.1.65230.2.7` — attestation servers list hash
+    /// - `1.3.6.1.4.1.65230.2.4` — combined WASM apps hash
+    /// - `1.3.6.1.4.1.65230.2.3` — attestation servers list hash
     record expected-oid {
         /// Dotted-string OID (e.g. "1.3.6.1.4.1.65230.1.1").
         oid: string,

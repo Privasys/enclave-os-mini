@@ -48,8 +48,8 @@ without requesting the full manifest:
 |-----|----------|----------------|
 | `1.3.6.1.4.1.65230.1.1` | `CONFIG_MERKLE_ROOT_OID` | All config inputs (Merkle root) |
 | `1.3.6.1.4.1.65230.2.1` | `EGRESS_CA_HASH_OID` | Egress CA bundle identity |
-| `1.3.6.1.4.1.65230.2.5` | `COMBINED_WORKLOADS_HASH_OID` | Combined workloads (WASM apps) hash |
-| `1.3.6.1.4.1.65230.2.7` | `ATTESTATION_SERVERS_HASH_OID` | Attestation server URL list |
+| `1.3.6.1.4.1.65230.2.4` | `COMBINED_WORKLOADS_HASH_OID` | Combined workloads (WASM apps) hash |
+| `1.3.6.1.4.1.65230.2.3` | `ATTESTATION_SERVERS_HASH_OID` | Attestation server URL list |
 | `1.3.6.1.4.1.65230.3.1` | `APP_CONFIG_MERKLE_ROOT_OID` | Per-app config Merkle root |
 | `1.3.6.1.4.1.65230.3.2` | `APP_CODE_HASH_OID` | Per-app code hash |
 
@@ -116,7 +116,7 @@ Inside the enclave, the `EgressModule` canonicalises the URL list (sorted,
 newline-joined) and hashes it to produce:
 
 - Merkle leaf `egress.attestation_servers` (included in the root)
-- OID `1.3.6.1.4.1.65230.2.7` (individual fast-path)
+- OID `1.3.6.1.4.1.65230.2.3` (individual fast-path)
 
 **How to update:**
 

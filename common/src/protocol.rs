@@ -63,7 +63,7 @@ pub enum Request {
     /// and Metrics.  Requires the **Manager** role when OIDC is configured.
     ///
     /// Changes are immediately reflected in the attestation servers OID
-    /// (`1.3.6.1.4.1.65230.2.7`) of subsequent RA-TLS certificates.
+    /// (`1.3.6.1.4.1.65230.2.3`) of subsequent RA-TLS certificates.
     SetAttestationServers {
         /// New set of attestation server endpoints.
         servers: Vec<AttestationServer>,

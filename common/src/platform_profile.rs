@@ -34,10 +34,14 @@ pub const OIDC_JWKS_URI: &str = match option_env!("PRIVASYS_PROFILE_OIDC_JWKS_UR
     None => "https://privasys.id/jwks",
 };
 
-/// The audiences a host may start this build with, comma-separated.
+/// The audiences a host may start this build with, comma-separated. The
+/// default build is production-only; a dev build sets
+/// `PRIVASYS_PROFILE_OIDC_AUDIENCES=privasys-platform-test`, so one build never
+/// accepts both and a host cannot start a production enclave with the test
+/// audience.
 pub const OIDC_AUDIENCES: &str = match option_env!("PRIVASYS_PROFILE_OIDC_AUDIENCES") {
     Some(v) => v,
-    None => "privasys-platform,privasys-platform-test",
+    None => "privasys-platform",
 };
 
 /// The attestation servers every start must list, comma-separated.
@@ -118,7 +122,7 @@ pub fn check_attestation_servers(urls: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The bytes the identity provider binding (OID `1.3.6.1.4.1.65230.2.8` and
+/// The bytes the identity provider binding (OID `1.3.6.1.4.1.65230.2.5` and
 /// the `core.oidc` config leaf) hashes: the issuer, a newline, the audience.
 pub fn idp_binding(issuer: &str, audience: &str) -> Vec<u8> {
     format!("{issuer}\n{audience}").into_bytes()
@@ -135,12 +139,11 @@ mod tests {
 
     #[test]
     fn the_compiled_provider_is_accepted_and_its_key_set_filled_in() {
-        for aud in ["privasys-platform", "privasys-platform-test"] {
-            let mut c = oidc("https://privasys.id", aud);
-            check_oidc(&mut c).unwrap();
-            assert_eq!(c.jwks_uri, "https://privasys.id/jwks");
-        }
-        let mut c = oidc("https://privasys.id", "privasys-platform");
+        let aud = audiences()[0];
+        let mut c = oidc("https://privasys.id", aud);
+        check_oidc(&mut c).unwrap();
+        assert_eq!(c.jwks_uri, "https://privasys.id/jwks");
+        let mut c = oidc("https://privasys.id", aud);
         c.jwks_uri = "https://privasys.id/jwks".into();
         check_oidc(&mut c).unwrap();
     }
@@ -150,6 +153,12 @@ mod tests {
         assert!(check_oidc(&mut oidc("https://evil.example", "privasys-platform")).is_err());
         assert!(check_oidc(&mut oidc("https://privasys.id/", "privasys-platform")).is_err());
         assert!(check_oidc(&mut oidc("https://privasys.id", "other")).is_err());
+        // The default (production) build accepts one audience only: the test
+        // audience needs a dev build.
+        if option_env!("PRIVASYS_PROFILE_OIDC_AUDIENCES").is_none() {
+            assert_eq!(audiences(), vec!["privasys-platform"]);
+            assert!(check_oidc(&mut oidc("https://privasys.id", "privasys-platform-test")).is_err());
+        }
         let mut c = oidc("https://privasys.id", "privasys-platform");
         c.jwks_uri = "https://evil.example/jwks".into();
         assert!(check_oidc(&mut c).is_err());

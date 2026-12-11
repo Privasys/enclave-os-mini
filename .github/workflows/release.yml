@@ -145,6 +145,10 @@ jobs:
       fail-fast: false
       matrix:
         flavor: ${{ fromJSON(needs.resolve.outputs.flavors) }}
+        # The identity provider's audience is compiled in (platform_profile):
+        # a prod build accepts only privasys-platform, a dev build only
+        # privasys-platform-test, so each has its own MRENCLAVE.
+        profile: [prod, dev]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -156,13 +160,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build enclave in container (flavor=${{ matrix.flavor }})
+      - name: Build enclave in container (flavor=${{ matrix.flavor }}, profile=${{ matrix.profile }})
         run: |
+          AUD=privasys-platform
+          [ '${{ matrix.profile }}' = dev ] && AUD=privasys-platform-test
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             -e CARGO_INCREMENTAL=0 \
             -e SOURCE_DATE_EPOCH=0 \
             -e FLAVOR='${{ matrix.flavor }}' \
+            -e PRIVASYS_PROFILE_OIDC_AUDIENCES="$AUD" \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
 
       - name: Fix build output permissions
@@ -173,7 +180,7 @@ jobs:
         run: |
           MRENCLAVE=$(cat build/mrenclave.txt)
           echo "mrenclave=${MRENCLAVE}" >> "$GITHUB_OUTPUT"
-          echo "## ${{ matrix.flavor }} — MRENCLAVE" >> "$GITHUB_STEP_SUMMARY"
+          echo "## ${{ matrix.flavor }} (${{ matrix.profile }}) MRENCLAVE" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           echo "${MRENCLAVE}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -183,6 +190,8 @@ jobs:
           cat > build/build-manifest.json <<EOF
           {
             "flavor": "${{ matrix.flavor }}",
+            "profile": "${{ matrix.profile }}",
+            "oidc_audience": "$([ '${{ matrix.profile }}' = dev ] && echo privasys-platform-test || echo privasys-platform)",
             "version": "${{ needs.resolve.outputs.version }}",
             "tag": "${{ github.ref_name }}",
             "commit": "${{ github.sha }}",
@@ -199,7 +208,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: enclave-build-${{ matrix.flavor }}
+          name: enclave-build-${{ matrix.flavor }}-${{ matrix.profile }}
           path: |
             build/bin/enclave.signed.so
             build/mrenclave.txt
@@ -218,12 +227,29 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: enclave-build-${{ needs.resolve.outputs.flavor }}
+          name: enclave-build-${{ needs.resolve.outputs.flavor }}-prod
           path: artifacts/
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: enclave-build-${{ needs.resolve.outputs.flavor }}-dev
+          path: artifacts-dev/
+
+      # The dev build is published beside the prod one under .dev names; the
+      # host binary does not depend on the profile, so it is published once.
+      - name: Name the dev build's files
+        run: |
+          mkdir -p dev
+          cp artifacts-dev/build/bin/enclave.signed.so dev/enclave.dev.signed.so
+          cp artifacts-dev/build/mrenclave.txt dev/mrenclave.dev.txt
+          cp artifacts-dev/build/build-manifest.json dev/build-manifest.dev.json
+          cmp artifacts/target/release/enclave-os-host artifacts-dev/target/release/enclave-os-host
 
       - name: Read MRENCLAVE
         id: mrenclave
-        run: echo "mrenclave=$(cat artifacts/build/mrenclave.txt)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "mrenclave=$(cat artifacts/build/mrenclave.txt)" >> "$GITHUB_OUTPUT"
+          echo "mrenclave_dev=$(cat dev/mrenclave.dev.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
@@ -236,22 +262,31 @@ jobs:
             **Source version:** `${{ needs.resolve.outputs.version }}`
 
             ### MRENCLAVE
+            Production (`privasys-platform`): `enclave.signed.so`, `mrenclave.txt`, `build-manifest.json`
             ```
             ${{ steps.mrenclave.outputs.mrenclave }}
+            ```
+            Dev (`privasys-platform-test`): `enclave.dev.signed.so`, `mrenclave.dev.txt`, `build-manifest.dev.json`
+            ```
+            ${{ steps.mrenclave.outputs.mrenclave_dev }}
             ```
 
             ### Verify the build
             ```bash
             git checkout ${{ github.ref_name }}
             docker build -f docker/Dockerfile.build -t enclave-build .
-            docker run --rm -v $(pwd):/src -e FLAVOR=${{ needs.resolve.outputs.flavor }} enclave-build
+            docker run --rm -v $(pwd):/src -e FLAVOR=${{ needs.resolve.outputs.flavor }} -e PRIVASYS_PROFILE_OIDC_AUDIENCES=privasys-platform enclave-build
             cat build/mrenclave.txt
+            # dev: -e PRIVASYS_PROFILE_OIDC_AUDIENCES=privasys-platform-test
             ```
 
             ### Build Manifest
-            See `build-manifest.json` for full reproducibility metadata.
+            See `build-manifest.json` and `build-manifest.dev.json` for full reproducibility metadata.
           files: |
             artifacts/build/bin/enclave.signed.so
             artifacts/build/mrenclave.txt
             artifacts/build/build-manifest.json
             artifacts/target/release/enclave-os-host
+            dev/enclave.dev.signed.so
+            dev/mrenclave.dev.txt
+            dev/build-manifest.dev.json
