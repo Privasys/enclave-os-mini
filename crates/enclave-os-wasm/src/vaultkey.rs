@@ -695,32 +695,47 @@ pub fn plan_renewal(
     // would end up with different policies), the grant's policy must still
     // let this enclave read its key, and it always carries the source policy
     // with its predecessor, which is what the vault narrows against.
+    let source = constellation_identity(old_cfg, code_hash, app_id)?;
+    let same_group = source.as_ref().map(|s| &s.members) == Some(&target.members);
+    // A renewal never fails because of narrowing (Security): whenever the
+    // vaults should not be asked to narrow, the renewal goes ahead plainly,
+    // answers narrowed: false, and the reason is logged.
     let narrow = match narrow_grant {
         None => false,
         Some(grant) => {
-            if !renew {
-                return Err("vaultkey: narrow: only a renewal is narrowed".into());
-            }
-            if target.narrow_capable {
-                let own = enclave_os_egress::enclave_self_mrenclave()
-                    .ok_or("vaultkey: this enclave's own measurement is unavailable")?;
-                check_narrowed_grant(grant, &own)?;
-                true
-            } else {
+            let reason = if !renew {
+                Some("only a renewal is narrowed".to_string())
+            } else if same_group {
+                // On the same members the vault records a carried create
+                // only for its audit, so the predecessor, with its wider
+                // rules, could never be retired. Narrowing needs a move to
+                // another group, whose retirement takes the old generation.
+                Some("same group: narrowing needs a move".to_string())
+            } else if !target.narrow_capable {
                 // An older build drops the unknown field and keeps the
                 // carried policy: narrowing on some members only would leave
-                // the group with different policies. Renew the whole group
-                // without it (Security).
-                enclave_os_common::enclave_log_info!(
-                    "vaultkey: {}: not every target vault accepts a narrowed carry; renewing without narrowing",
-                    old_handle
-                );
-                false
+                // the group with different policies.
+                Some("not every target vault accepts a narrowed carry".to_string())
+            } else {
+                match enclave_os_egress::enclave_self_mrenclave() {
+                    None => Some("this enclave's own measurement is unavailable".to_string()),
+                    Some(own) => check_narrowed_grant(grant, &own).err(),
+                }
+            };
+            match reason {
+                None => true,
+                Some(why) => {
+                    enclave_os_common::enclave_log_info!(
+                        "vaultkey: {}: renewing without narrowing: {}",
+                        old_handle,
+                        why
+                    );
+                    false
+                }
             }
         }
     };
-    let source = constellation_identity(old_cfg, code_hash, app_id)?;
-    if renew && !narrow && source.as_ref().map(|s| &s.members) == Some(&target.members) {
+    if renew && !narrow && same_group {
         return Ok(Some(Renewal {
             predecessor: Some(old_handle.to_string()),
             policy: None,
