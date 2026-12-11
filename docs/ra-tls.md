@@ -250,7 +250,7 @@ The enclave's own outbound client (`https_fetch` / `https_fetch_async` with an `
 7. Measurements: MRENCLAVE and MRSIGNER (SGX) or MRTD (TDX) must match the policy values that are set.
 8. `report_data` in the quote must equal the value predicted from the leaf's SPKI and the evidence.
 9. If the policy carries an attested dependency set and the peer's leaf carries an app id (OID 4.1) that the set pins, the peer's measurement and required OIDs must match that entry (fail closed). A peer whose app id is not a declared dependency is governed by the ordinary policy only.
-10. If the policy lists attestation servers, the quote is sent to each of them and **all** must confirm it; each reported TCB status must be acceptable under the policy (`Revoked` is always refused). When the policy lists no attestation servers, the quote is parsed and its measurements and binding are checked, but its signature is not verified by this client.
+10. If the policy lists attestation servers, the quote is sent to each of them and **all** must confirm it; each reported TCB status must be acceptable under the policy (`Revoked` is always refused).
 11. If the server answered `client_evidence: "required"`, present the client's own evidence (see below). A policy without a client identity fails here.
 
 In `mock` builds, a mock quote skips steps 7 to 9 and the attestation servers.
@@ -377,7 +377,7 @@ Every Privasys extension is non-critical. The extension value (the content of `e
 | OID | Name | Value | Emitted by Enclave OS Mini |
 |-----|------|-------|----------------------------|
 | `1.3.6.1.4.1.65230.6.1` | Workload Key Source | UTF-8 `"generated"` (enclave-generated) or `"byok:<fingerprint>"` (hex SHA-256 of the raw key bytes) | WASM module, on the per-app leaf |
-| `1.3.6.1.4.1.65230.6.2` | Workload Key Exportable | DER BOOLEAN: `01 01 FF` when a person (the key's owner, or a holder of the app's export role) may export the workload key, `01 01 00` when only the app's own enclave reads it. Published only from the key policy the runtime read over its attested connection to the vaults; absent when that read failed. Readers treat absence or any other value as unknown. | WASM module, on the per-app leaf |
+| `1.3.6.1.4.1.65230.6.2` | Workload Key Exportable | DER BOOLEAN: `01 01 FF` when the workload key may be exported to an authorised person outside the enclave, `01 01 00` when only the app's own enclave reads it. Published only from the key policy the runtime read over its attested connection to the vaults; absent when that read failed. Readers treat absence or any other value as unknown. | WASM module, on the per-app leaf |
 
 ### Arc 7, trust relationships
 
