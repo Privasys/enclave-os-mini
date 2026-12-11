@@ -678,6 +678,15 @@ pub enum WasmManagementResult {
         name: String,
         /// The new-generation handle now in effect.
         handle: String,
+        /// The vaults took the grant's narrower policy (a `narrow` renewal on
+        /// a group where every member accepts it). False when the renewal fell
+        /// back to carrying the policy unchanged.
+        #[serde(default)]
+        narrowed: bool,
+        /// Whether a person may export the new generation (OID 6.2); absent
+        /// when it could not be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_exportable: Option<bool>,
     },
     /// An app's attested cross-enclave dependency set was updated.
     #[serde(rename = "dependencies_set")]

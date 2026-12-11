@@ -324,6 +324,13 @@ pub struct Renewal {
     narrow: bool,
 }
 
+impl Renewal {
+    /// Whether this renewal asks the vaults for the grant's narrower policy.
+    pub fn narrows(&self) -> bool {
+        self.narrow
+    }
+}
+
 /// The source key's type and exportable flag, from EVERY source vault, which
 /// must agree: a carried create keeps both (Security).
 fn read_key_shape(
@@ -1287,23 +1294,31 @@ pub fn read_policy_measurements(
     Ok(set)
 }
 
-/// Whether a person may export `handle` (OID 6.2), from the policy each vault
-/// of `cfg` returns over the app's attested connection. Every member that
-/// answers must agree, and at least the group's threshold must answer;
-/// otherwise an error, and the caller publishes nothing rather than a guess.
+/// Whether a person may export `handle` (OID 6.2). From every member of
+/// `cfg`, over the app's attested connection: the key's policy with its
+/// version (GetPolicy), and its `exportable` attribute (GetKeyInfo). The
+/// members that answer must return the SAME policy, version and attribute,
+/// at least the group's threshold must answer, and every enclave the policy
+/// lets export must be this app's (`export_rules::key_exportable`).
+/// The answer is the attribute AND a person holding `ExportKey`. Anything
+/// else is an error, and the caller publishes nothing rather than a guess.
 pub fn read_key_exportable(
     cfg: &VaultConfig,
     handle: &str,
     code_hash: &[u8],
     app_id: Option<&[u8]>,
 ) -> Result<bool, String> {
+    let app_id_hex = app_id
+        .filter(|a| !a.is_empty())
+        .map(|a| enclave_os_common::hex::hex_encode(a).to_lowercase())
+        .ok_or("vaultkey: no app-id, so the key's enclaves cannot be shown to be this app's")?;
     let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
         .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
     let policy = build_ratls_policy(cfg, code_hash, app_id)?;
-    let mut seen: Option<bool> = None;
+    let mut seen: Option<(serde_json::Value, u32, bool)> = None;
     let mut answered = 0usize;
     for ep in &cfg.endpoints {
-        let Ok(Some(vr)) = call_vault_response(
+        let Ok(Some(pr)) = call_vault_response(
             ep,
             &VaultRequest::GetPolicy { handle: handle.into() },
             &root_store,
@@ -1311,24 +1326,36 @@ pub fn read_key_exportable(
         ) else {
             continue;
         };
-        if vr.error.is_some() {
+        let Ok(Some(ir)) = call_vault_response(
+            ep,
+            &VaultRequest::GetKeyInfo { handle: handle.into() },
+            &root_store,
+            &policy,
+        ) else {
+            continue;
+        };
+        let (Some(p), Some(info)) = (pr.policy, ir.key_info) else { continue };
+        if pr.error.is_some() || ir.error.is_some() {
             continue;
         }
-        let Some(p) = vr.policy else { continue };
-        answered += 1;
-        let here = crate::export_rules::person_may_export(&p.policy);
-        match seen {
+        let here = (p.policy, p.policy_version, info.exportable);
+        match &seen {
             None => seen = Some(here),
-            Some(s) if s == here => {}
-            Some(_) => return Err(format!("vaultkey: the vaults disagree on who may export {handle:?}")),
+            Some(s) if *s == here => {}
+            Some(_) => {
+                return Err(format!("vaultkey: the vaults disagree on the policy of {handle:?}"))
+            }
         }
+        answered += 1;
     }
     if answered < cfg.threshold.max(1) {
         return Err(format!(
             "vaultkey: only {answered} vault(s) returned the policy of {handle:?}, fewer than the threshold"
         ));
     }
-    seen.ok_or_else(|| format!("vaultkey: no vault returned the policy of {handle:?}"))
+    let (p, _, attribute) = seen.ok_or_else(|| format!("vaultkey: no vault returned the policy of {handle:?}"))?;
+    let person = crate::export_rules::key_exportable(&p, &app_id_hex)?;
+    Ok(attribute && person)
 }
 
 /// Before a narrowed renewal: the grant's policy must keep rule 0 (the app

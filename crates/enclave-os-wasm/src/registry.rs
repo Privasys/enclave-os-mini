@@ -331,7 +331,7 @@ fn rotate_vault_backed_key(
     source_oidc: Option<&(String, String)>,
     source_gone: &[String],
     narrow: bool,
-) -> Result<[u8; 32], String> {
+) -> Result<([u8; 32], bool), String> {
     use crate::kek_material::{check_renewed, rewrap_dek};
     use crate::vaultkey;
     use enclave_os_common::ocall;
@@ -436,7 +436,8 @@ fn rotate_vault_backed_key(
     if !renew {
         let _ = ocall::kv_store_delete(VAULTWRAP_TABLE, old_handle.as_bytes());
     }
-    Ok(direct_branch)
+    let narrowed = renewal.as_ref().is_some_and(|r| r.narrows());
+    Ok((direct_branch, narrowed))
 }
 
 /// Owned per-invocation state produced by
@@ -1215,7 +1216,7 @@ impl AppRegistry {
         source_oidc: Option<(String, String)>,
         source_gone: &[String],
         narrow: bool,
-    ) -> Result<AppMeta, String> {
+    ) -> Result<(AppMeta, bool), String> {
         let meta = self
             .known
             .get(name)
@@ -1232,7 +1233,8 @@ impl AppRegistry {
                 )
                 .map_err(|e| format!("vaultkey: host kv get: {e}"))?;
                 if blob.is_some() {
-                    return Ok(meta.clone());
+                    // Already renewed: nothing was narrowed by this call.
+                    return Ok((meta.clone(), false));
                 }
             }
             return Err(format!(
@@ -1253,7 +1255,7 @@ impl AppRegistry {
         let code_hash = meta.code_hash;
         let app_id = meta.app_id;
 
-        let direct_branch = rotate_vault_backed_key(
+        let (direct_branch, narrowed) = rotate_vault_backed_key(
             &old_cfg,
             &target_cfg,
             &old_handle,
@@ -1297,7 +1299,7 @@ impl AppRegistry {
         if let Some(la) = self.loaded.get_mut(name) {
             la.key_source = source;
         }
-        Ok(updated)
+        Ok((updated, narrowed))
     }
 
     /// Compile a known-but-unloaded app from its WASM bytes.

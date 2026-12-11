@@ -2078,11 +2078,13 @@ impl EnclaveModule for WasmModule {
                 )
             };
             let mgmt_result = match result {
-                Ok(updated) => {
+                Ok((updated, narrowed)) => {
                     self.persist_meta_to_kv(&rot.name, &updated);
                     WasmManagementResult::Rotated {
                         name: rot.name,
                         handle: rot.new_handle,
+                        narrowed,
+                        key_exportable: updated.key_exportable,
                     }
                 }
                 Err(e) => WasmManagementResult::Error { message: e },
