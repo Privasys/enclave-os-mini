@@ -8,5 +8,6 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 enclave-os-holder = { path = "../../crates/enclave-os-holder" }
+enclave-os-common = { path = "../../common", features = ["crypto"] }
 
 [workspace]

@@ -285,16 +285,14 @@ pub(crate) fn tee_matches(
         Err(_) => return false,
     };
 
-    // 2. Attestation server verification.
-    let urls: Vec<String> = profile
-        .attestation_servers
-        .iter()
-        .map(|s| s.url.clone())
-        .collect();
-    if urls.is_empty() {
-        // Refuse: a TEE principal must list at least one attestation server.
+    // 2. Attestation server verification: this enclave's own servers, always,
+    // plus the profile's; every one must confirm.
+    let Some(urls) = crate::tee_servers::tee_servers(
+        profile,
+        enclave_os_common::attestation_servers::server_urls(),
+    ) else {
         return false;
-    }
+    };
     let verdicts = match enclave_os_egress::attestation::verify_quote_for_platforms(
         &evidence.evidence,
         &urls,

@@ -187,6 +187,8 @@ The IdP (Privasys ID by default) issues such a token after a WebAuthn assertion 
 
 `AttestationProfile` carries `name`, `measurements: Vec<Measurement>` (`Mrenclave(hex)` or `Tdx { mrtd, rtmr1, rtmr2 }`), `attestation_servers` (URLs with optional pinned-SPKI hash), `required_oids`, and the optional `acceptable_tcb_statuses` and `allowed_platform_ids`.
 
+A TEE principal's quote is confirmed by the vault enclave's own attestation servers, always, plus the profile's (`tee_servers`); a profile can add servers but never remove the vault's. Every server is asked and all must confirm, so a server that cannot be reached or does not confirm refuses the operation; each reported TCB status must be acceptable and, with `allowed_platform_ids`, each server must report a listed platform. The profile must still name at least one server, with no blank entry, and a vault with no attestation server of its own refuses every TEE principal.
+
 ### 3.4 `Mutability`: who can change what on `UpdatePolicy`
 
 ```text

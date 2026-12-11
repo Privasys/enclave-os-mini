@@ -32,6 +32,7 @@ pub mod providers;
 pub mod quote;
 pub mod signing;
 pub mod threshold;
+pub mod tee_servers;
 pub mod tomb;
 pub mod types;
 pub mod v2;
