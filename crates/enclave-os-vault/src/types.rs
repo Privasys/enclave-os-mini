@@ -83,6 +83,11 @@ pub enum VaultRequest {
         carried_exportable: Option<bool>,
         #[serde(default)]
         carried_key_type: Option<KeyType>,
+        /// With a carried policy: take the GRANT's policy instead, provided it
+        /// allows nothing the carried one did not (`crate::narrow::narrows`).
+        /// Absent or false: the carried policy, verbatim.
+        #[serde(default)]
+        narrow: bool,
         /// Binding v2 fields of the owner's `create` approval (formats
         /// §9.3.1), required for a handle whose last segment is
         /// `new-<digits>`. The approval itself is the bearer.

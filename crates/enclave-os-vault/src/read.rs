@@ -29,6 +29,7 @@ pub(crate) fn handle_identity() -> VaultResponse {
             CAPABILITY_BINDING_V2_ALWAYS.to_string(),
             tomb::CAPABILITY_TOMBSTONES.to_string(),
             CAPABILITY_KEY_CREATOR.to_string(),
+            crate::narrow::CAPABILITY_CARRY_NARROW.to_string(),
         ],
     }
 }

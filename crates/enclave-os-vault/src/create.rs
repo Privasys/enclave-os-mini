@@ -44,6 +44,8 @@ pub(crate) struct CreateExtras {
     pub(crate) key_check: Option<crate::types::KeyCheck>,
     pub(crate) carried_exportable: Option<bool>,
     pub(crate) carried_key_type: Option<KeyType>,
+    /// Take the grant's policy if it narrows the carried one.
+    pub(crate) narrow: bool,
     pub(crate) binding: Option<BindingV2Request>,
 }
 
@@ -251,15 +253,29 @@ pub(crate) fn new_key_policy(
                     .into(),
             );
         }
+        let how = match &extras.predecessor {
+            Some(p) => format!("carried from {p}"),
+            None => "carried (rotation)".into(),
+        };
+        // A narrowed carry takes the grant's policy, only if it allows
+        // nothing the carried one did not, and records what it took away.
+        let (policy, version, how) = if extras.narrow {
+            let narrowed = normalise_policy(grant.policy.clone());
+            let n = crate::narrow::narrows(&policy, &narrowed)?;
+            let how = format!(
+                "{how}, narrowed: rules {} -> {}, old rules changed or removed {:?}",
+                n.old_rules, n.new_rules, n.changed_old_rules
+            );
+            (narrowed, version.saturating_add(1), how)
+        } else {
+            (policy, version, how)
+        };
         return Ok(NewKeyPolicy {
             policy,
             policy_version: version,
             exportable: carried_exportable,
             key_check: extras.key_check,
-            how: match &extras.predecessor {
-                Some(p) => format!("carried from {p}"),
-                None => "carried (rotation)".into(),
-            },
+            how,
             // A carried create never supersedes anything here.
             in_place_from: None,
             predecessor_creator: None,
@@ -359,6 +375,18 @@ pub(crate) fn handle_create(
         );
     }
 
+    // A narrowed carry is a renewal of a named key onto this vault: it
+    // carries the source policy, names its predecessor, and keeps the name.
+    if extras.narrow {
+        let (Some(pred), Some(_)) = (extras.predecessor.as_deref(), extras.policy.as_ref()) else {
+            return VaultResponse::Error(
+                "narrow: only a carried policy with its predecessor can be narrowed".into(),
+            );
+        };
+        if let Err(e) = crate::narrow::check_generation_step(pred, handle) {
+            return VaultResponse::Error(e);
+        }
+    }
     let key_type = grant.key_type;
     if extras.predecessor.as_deref() == Some(handle) {
         return VaultResponse::Error("a key cannot succeed itself".into());

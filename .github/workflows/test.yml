@@ -54,6 +54,11 @@ jobs:
       - name: Test workspace (default features)
         run: cargo test --workspace --exclude enclave-os-host
 
+      # The vault crate builds only for SGX; its narrowed-carry rules (narrow.rs)
+      # and policy types compile on the host in this standalone crate.
+      - name: Test the vault's narrowed carry
+        run: cargo test --manifest-path tests/vault-narrow-unit/Cargo.toml
+
       # Enclave code reads the time only through the trusted-time choke
       # point. clippy.toml bans SystemTime::now, but the enclave crates
       # only build in the SGX container, so check the source here too.

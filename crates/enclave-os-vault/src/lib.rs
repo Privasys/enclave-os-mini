@@ -19,6 +19,7 @@ pub mod audit;
 pub mod crypto;
 pub mod grant;
 pub mod holder;
+pub mod narrow;
 #[cfg(test)]
 mod holder_vectors;
 #[cfg(test)]
@@ -42,6 +43,7 @@ mod pending;
 mod read;
 mod rules;
 
+pub use narrow::CAPABILITY_CARRY_NARROW;
 pub use create::{CAPABILITY_BINDING_V2_ALWAYS, CAPABILITY_GENERATIONS, CAPABILITY_KEY_CREATOR, CAPABILITY_UPDATE_FROM};
 use create::*;
 use delete::*;
@@ -119,6 +121,7 @@ impl EnclaveModule for VaultModule {
                 key_check,
                 carried_exportable,
                 carried_key_type,
+                narrow,
                 binding,
             } => handle_create(
                 &handle,
@@ -132,6 +135,7 @@ impl EnclaveModule for VaultModule {
                     key_check,
                     carried_exportable,
                     carried_key_type,
+                    narrow,
                     binding,
                 },
                 ctx,
@@ -1143,6 +1147,7 @@ mod tombstone_tests {
                 key_check: None,
                 carried_exportable: Some(false),
                 carried_key_type: Some(KeyType::Aes256GcmKey),
+                narrow: false,
                 binding: None,
             }
         };
