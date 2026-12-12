@@ -193,7 +193,7 @@ A TEE principal's quote is confirmed by the vault enclave's own attestation serv
 
 ```text
 Mutability {
-    owner_can:   Vec<PolicyField>,         // default: Managers, Auditors, Tees, Operations,
+    owner_can:   Vec<PolicyField>,         // default: Managers, Auditors, Tees,
                                            //          Lifecycle, PendingProfiles
     manager_can: Vec<PolicyField>,         // default: empty
     immutable:   Vec<PolicyField>,         // default: Owner, Mutability
@@ -208,7 +208,7 @@ Mutability {
 4. The new policy keeps every required OID the key already enforces, only the owner changes `lifecycle.auto_migrate_to_next_attestation_profile`, and a key that asks for approvals keeps asking for them (section 4).
 5. On success, store, increment `policy_version`, append an audit entry.
 
-The default makes the owner field and the mutability rules themselves immutable for the lifetime of the key. Adopters loosen this explicitly when they want a manager to be able to (for example) add a new TEE measurement to authorise an enclave upgrade.
+The default applies when a policy is sent without `mutability`. The owner field and the mutability rules themselves are immutable for the lifetime of the key, and the operation rules are in no one's list, so the owner can no longer change the operation rules: no one can add an operation, a principal to an operation or an export later. The owner can still add TEE profiles, which an `AnyTee` rule then covers, bounded by the key's required OIDs (append-only): a key that requires an app id gains only profiles of that app, and a key that requires none can gain any enclave. That is the code update path. The owner's two narrowing paths stay open (adding wallet holders' approvals, section 13 of the wire formats, and the strict tightening of section 4.1). Adopters loosen this explicitly: list `Operations` in `owner_can` to let the owner change the rules, or let a manager add a new TEE measurement to authorise an enclave upgrade. A key keeps the `mutability` it was stored with; a change of the default does not reach it.
 
 ### 3.5 `Lifecycle`
 

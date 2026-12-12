@@ -1146,11 +1146,20 @@ pub enum PolicyField {
 
 /// Who is allowed to change which fields on `UpdatePolicy`.
 ///
-/// Defaults are intentionally conservative: the owner can change runtime-
-/// shape fields (managers/auditors/tees/operations/lifecycle); the owner
-/// field itself and the mutability rules are immutable; managers can
-/// change nothing. Adopters loosen this explicitly when they want to
-/// e.g. let a manager add a new TEE for an enclave upgrade.
+/// The default applies to a policy sent without `mutability`. The owner can
+/// change the managers, auditors, TEEs, lifecycle and pending profiles, but
+/// not the operation rules, and nobody can change the owner or these
+/// mutability rules. So no one can later add an operation, a principal to
+/// an operation, or an export. The owner can still add TEE profiles, which
+/// an `AnyTee` rule then covers, bounded by the key's required OIDs
+/// (append-only): a key that requires an app id gains only profiles of that
+/// app, a key that requires none can gain any enclave. That is the code
+/// update path. The owner's two narrowing paths still apply
+/// (adding wallet holders' approvals, wire formats §13.8, and the canonical
+/// step-up tightening, §4.1). Adopters loosen this explicitly, for example
+/// by listing `Operations` in `owner_can`, or by letting a manager add a
+/// TEE for an enclave upgrade. Keys stored with an explicit `mutability`
+/// keep it unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Mutability {
     #[serde(default)]
@@ -1168,7 +1177,6 @@ impl Default for Mutability {
                 PolicyField::Managers,
                 PolicyField::Auditors,
                 PolicyField::Tees,
-                PolicyField::Operations,
                 PolicyField::Lifecycle,
                 PolicyField::PendingProfiles,
             ],

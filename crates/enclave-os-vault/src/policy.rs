@@ -17,7 +17,7 @@
 //!
 //! 3. [`evaluate_policy_update`] computes which top-level [`PolicyField`]s
 //!    differ between the old and new policy and checks each against
-//!    [`Mutability`] for the caller's role.
+//!    [`Mutability`](crate::types::Mutability) for the caller's role.
 
 use std::string::String;
 use std::vec::Vec;
@@ -29,7 +29,7 @@ use enclave_os_common::oidc::OidcClaims;
 
 use crate::quote::{dissect_peer_cert, parse_quote, TeeType};
 use crate::types::{
-    AttestationProfile, Condition, KeyPolicy, Measurement, Mutability, Operation,
+    AttestationProfile, Condition, KeyPolicy, Measurement, Operation,
     OperationRule, PolicyField, Principal, PrincipalRef,
 };
 
@@ -681,7 +681,7 @@ pub fn evaluate_policy_update(
     new: &KeyPolicy,
     role: CallerRole,
 ) -> Result<(), String> {
-    let mut changed = diff_policy_fields(old, new);
+    let mut changed = crate::mutability::diff_policy_fields(old, new);
     if changed.is_empty() {
         return Ok(());
     }
@@ -713,9 +713,9 @@ pub fn evaluate_policy_update(
             return Ok(());
         }
     }
-    let allowed = match role {
-        CallerRole::Owner => &m.owner_can,
-        CallerRole::Manager => &m.manager_can,
+    let owner = match role {
+        CallerRole::Owner => true,
+        CallerRole::Manager => false,
         CallerRole::Auditor | CallerRole::Tee => {
             return Err(format!(
                 "caller role {:?} is not allowed to change any policy field",
@@ -723,17 +723,7 @@ pub fn evaluate_policy_update(
             ));
         }
     };
-    for field in &changed {
-        if m.immutable.contains(field) {
-            return Err(format!("policy field {:?} is immutable", field));
-        }
-        if !allowed.contains(field) {
-            return Err(format!(
-                "caller role {:?} is not allowed to change policy field {:?}",
-                role, field
-            ));
-        }
-    }
+    crate::mutability::person_may_change(m, owner, &format!("{:?}", role), &changed)?;
     // Append/strengthen-only: an UpdatePolicy may not drop an OID the key already
     // enforces on every accepted measurement (e.g. downgrade an MR_APP key to
     // MR_ENCLAVE by removing the app-id at 3.6). Independent of Mutability, so it
@@ -878,61 +868,6 @@ pub(crate) fn key_required_oids(policy: &KeyPolicy) -> Vec<String> {
     acc
 }
 
-fn diff_policy_fields(old: &KeyPolicy, new: &KeyPolicy) -> Vec<crate::types::PolicyField> {
-    use crate::types::PolicyField as F;
-    let mut out = Vec::new();
-    if !principal_eq(&old.principals.owner, &new.principals.owner) {
-        out.push(F::Owner);
-    }
-    if !principal_vec_eq(&old.principals.managers, &new.principals.managers) {
-        out.push(F::Managers);
-    }
-    if !principal_vec_eq(&old.principals.auditors, &new.principals.auditors) {
-        out.push(F::Auditors);
-    }
-    if !principal_vec_eq(&old.principals.tees, &new.principals.tees) {
-        out.push(F::Tees);
-    }
-    // `approval` decides whether the operation rules must ask for approvals,
-    // so changing it is a change to the operation rules.
-    if !operations_eq(&old.operations, &new.operations) || old.approval != new.approval {
-        out.push(F::Operations);
-    }
-    if old.lifecycle != new.lifecycle {
-        out.push(F::Lifecycle);
-    }
-    if !mutability_eq(&old.mutability, &new.mutability) {
-        out.push(F::Mutability);
-    }
-    // Providers decide who every provider principal is (wire formats §15.2).
-    // Appending one changes no existing principal's meaning: it counts as a
-    // change of the managers, whose slots are where new people go. Any other
-    // change (an entry edited, removed or reordered) can change who the owner
-    // is, so it counts as a change of the owner, frozen by default.
-    if old.providers != new.providers {
-        let appended = new.providers.len() > old.providers.len()
-            && new.providers[..old.providers.len()] == old.providers[..];
-        let f = if appended { F::Managers } else { F::Owner };
-        if !out.contains(&f) {
-            out.push(f);
-        }
-    }
-    out
-}
-
-fn principal_eq(a: &Principal, b: &Principal) -> bool {
-    a == b
-}
-fn principal_vec_eq(a: &[Principal], b: &[Principal]) -> bool {
-    a == b
-}
-fn operations_eq(a: &[OperationRule], b: &[OperationRule]) -> bool {
-    a == b
-}
-fn mutability_eq(a: &Mutability, b: &Mutability) -> bool {
-    a == b
-}
-
 #[cfg(test)]
 mod oidc_match_tests {
     use super::*;
@@ -1012,7 +947,7 @@ mod approval_field_tests {
         .unwrap();
         let mut new = old.clone();
         new.approval = Some("none".into());
-        assert_eq!(diff_policy_fields(&old, &new), vec![crate::types::PolicyField::Operations]);
+        assert_eq!(crate::mutability::diff_policy_fields(&old, &new), vec![crate::types::PolicyField::Operations]);
         // Neither a manager allowed only the lifecycle, nor an owner allowed
         // nothing, may flip it.
         assert!(evaluate_policy_update(&old, &new, CallerRole::Manager).is_err());

@@ -19,6 +19,7 @@ pub mod audit;
 pub mod crypto;
 pub mod grant;
 pub mod holder;
+pub mod mutability;
 pub mod narrow;
 #[cfg(test)]
 mod holder_vectors;
