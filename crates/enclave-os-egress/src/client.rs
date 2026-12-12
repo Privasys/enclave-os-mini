@@ -758,12 +758,18 @@ impl rustls::time_provider::TimeProvider for TrustedTime {
 /// presents a measurement-bound certificate minted on demand by the registered
 /// [`EnclaveClientCertSigner`], for mutual attestation against a server that
 /// requests one (e.g. a vault).
+///
+/// A mutual RA-TLS connection (the policy carries a client identity) offers
+/// only the hybrid post-quantum group X25519MLKEM768 (see [`crate::kx`]), so
+/// a server that cannot negotiate it fails the handshake. One-way RA-TLS and
+/// standard TLS keep the default groups.
 fn build_client_config(
     root_store: &RootCertStore,
     ratls: Option<&RaTlsPolicy>,
 ) -> Result<(Arc<ClientConfig>, Option<Arc<IdentityClientAuth>>), &'static str> {
     let mut identity_auth: Option<Arc<IdentityClientAuth>> = None;
-    let provider = Arc::new(default_provider());
+    let mutual = ratls.map_or(false, |p| p.client_identity.is_some());
+    let provider = Arc::new(crate::kx::client_provider(mutual));
 
     let config = if let Some(policy) = ratls {
         // Build a WebPkiServerVerifier for standard chain validation,

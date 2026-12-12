@@ -1,0 +1,11 @@
+[package]
+name = "ratls-kx-unit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }

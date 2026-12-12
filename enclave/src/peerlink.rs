@@ -163,7 +163,12 @@ impl PeerLink {
         let minted = attestation::generate_ratls_certificate(&self.ca, &leaf, now)?;
         let our_spki = leaf.spki_der.clone();
 
-        let provider = Arc::new(default_provider());
+        // Both ends are this runtime, so the peer always negotiates the hybrid
+        // post-quantum group: offer only that one.
+        let provider = Arc::new(CryptoProvider {
+            kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+            ..default_provider()
+        });
         let verifier = FleetCaVerifier::new(self.fleet_roots.clone())?;
         let mut cfg = ClientConfig::builder_with_details(provider.clone(), Arc::new(crate::trustedtime::RustlsTime))
             .with_protocol_versions(&[&rustls::version::TLS13])
