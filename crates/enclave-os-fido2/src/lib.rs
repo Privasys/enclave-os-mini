@@ -48,7 +48,7 @@ pub use handle::{is_runtime_handle, new_runtime_handle, RUNTIME_HANDLE_PREFIX};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use enclave_os_common::modules::{ConfigLeaf, EnclaveModule, RequestContext};
+use enclave_os_common::modules::{ConfigLeaf, EnclaveModule, ModuleOid, RequestContext};
 use enclave_os_common::protocol::{Request, Response};
 
 use crate::challenge::Ceremony;
@@ -93,6 +93,11 @@ impl EnclaveModule for Fido2Module {
 
     fn config_leaves(&self) -> Vec<ConfigLeaf> {
         vec![ConfigLeaf { name: "fido2.rp_id".into(), data: Some(self.rp_id.clone().into_bytes()) }]
+    }
+
+    fn custom_oids(&self) -> Vec<ModuleOid> {
+        let h = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
+        vec![ModuleOid { oid: enclave_os_common::oids::FIDO2_RP_HASH_OID, value: h.as_ref().to_vec() }]
     }
 
     fn handle(&self, req: &Request, ctx: &RequestContext) -> Option<Response> {
@@ -189,6 +194,9 @@ impl Fido2Module {
         let user_handle: &str = if extends_user {
             user_handle
         } else {
+            if !handle::allow_new_user(now) {
+                return Fido2Response::Error { error: "too many new users; try again in a minute".into() };
+            }
             generated = match new_runtime_handle() {
                 Ok(h) => h,
                 Err(e) => return Fido2Response::Error { error: e },

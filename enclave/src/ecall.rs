@@ -657,11 +657,13 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
     // ── Egress module (outbound HTTPS) ───────────────────────────────
     #[cfg(feature = "egress")]
     {
-        let egress_pem = config
-            .extra
-            .get("egress_ca_bundle_hex")
-            .and_then(|v| v.as_str())
-            .and_then(|hex| hex_decode(hex));
+        // Outbound TLS in this build trusts only the compiled web roots, so a
+        // CA bundle from the host has no use here and is not loaded. A custom
+        // composition may still pass one to EgressModule::new.
+        if config.extra.contains_key("egress_ca_bundle_hex") {
+            enclave_log_info!("egress_ca_bundle_hex is not used by this build; ignored");
+        }
+        let egress_pem: Option<Vec<u8>> = None;
 
         let (egress, cert_count) = match enclave_os_egress::EgressModule::new(egress_pem) {
             Ok(pair) => pair,

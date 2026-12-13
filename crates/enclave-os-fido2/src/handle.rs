@@ -23,6 +23,27 @@ pub fn is_runtime_handle(handle: &str) -> bool {
     handle.len() > RUNTIME_HANDLE_PREFIX.len() && handle.starts_with(RUNTIME_HANDLE_PREFIX)
 }
 
+/// Most new users a registration may create per window, across the enclave.
+/// Each new user adds sealed records, so creation is bounded.
+pub const NEW_USERS_PER_WINDOW: u32 = 30;
+/// The window for [`NEW_USERS_PER_WINDOW`], in seconds.
+pub const NEW_USERS_WINDOW_SECS: u64 = 60;
+
+static NEW_USERS: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
+
+/// Count a new user created at `now`; refused once the window is full.
+pub fn allow_new_user(now: u64) -> bool {
+    let mut w = NEW_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    if now >= w.0 + NEW_USERS_WINDOW_SECS {
+        *w = (now, 0);
+    }
+    if w.1 >= NEW_USERS_PER_WINDOW {
+        return false;
+    }
+    w.1 += 1;
+    true
+}
+
 /// A fresh user handle: the prefix and 16 random bytes, URL-safe base64.
 pub fn new_runtime_handle() -> Result<String, String> {
     use ring::rand::{SecureRandom, SystemRandom};

@@ -97,6 +97,13 @@ pub const IDP_HASH_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 2, 5];
 /// Identity Provider Hash (dotted-string).
 pub const IDP_HASH_OID_STR: &str = "1.3.6.1.4.1.65230.2.5";
 
+/// FIDO2 Relying Party Hash, `1.3.6.1.4.1.65230.2.10`: 32-byte SHA-256 of the
+/// UTF-8 relying-party id the build uses for FIDO2 (compiled into the build).
+/// Absent when the build has no FIDO2 module.
+pub const FIDO2_RP_HASH_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 2, 10];
+/// FIDO2 Relying Party Hash (dotted-string).
+pub const FIDO2_RP_HASH_OID_STR: &str = "1.3.6.1.4.1.65230.2.10";
+
 // =========================================================================
 //  Arc 3, platform keys and state
 // =========================================================================

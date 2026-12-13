@@ -109,6 +109,10 @@ fn unless_recently_failed<T>(key: &str, now: u64, f: impl FnOnce() -> Result<T, 
 struct CacheEntry {
     cache: JwksCache,
     fetched_at: u64,
+    /// Whether this key set was already re-fetched for an unknown `kid`.
+    /// At most one such re-fetch per cache window, so tokens naming unknown
+    /// keys cannot drive fetches on demand.
+    refetched_for_kid: bool,
 }
 
 /// Global JWKS cache keyed by JWKS URI. Thread-safe via Mutex; the SGX enclave
@@ -220,10 +224,41 @@ fn get_or_fetch_cache(jwks_uri: &str) -> Result<(), String> {
             CacheEntry {
                 cache,
                 fetched_at: now,
+                refetched_for_kid: false,
             },
         );
     }
 
+    Ok(())
+}
+
+/// Re-fetch the key set once per cache window when `kid` is not in it (the
+/// issuer rotated its keys since the last fetch). Further unknown `kid`s in
+/// the same window are left to fail.
+fn refetch_once_for_unknown_kid(jwks_uri: &str, kid: &str) -> Result<(), String> {
+    let now = now_secs()?;
+    {
+        let store = JWKS_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        match store.as_ref().and_then(|s| s.get(jwks_uri)) {
+            Some(entry) if entry.cache.verifier(kid).is_ok() || entry.refetched_for_kid => return Ok(()),
+            Some(_) => {}
+            None => return Ok(()),
+        }
+    }
+    let fetched = unless_recently_failed(&format!("jwks:{jwks_uri}"), now, || fetch_jwks(jwks_uri));
+    let mut store = JWKS_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let store = store.as_mut().unwrap();
+    match fetched {
+        Ok(cache) => {
+            evict_for(store, jwks_uri);
+            store.insert(jwks_uri.to_string(), CacheEntry { cache, fetched_at: now, refetched_for_kid: true });
+        }
+        Err(_) => {
+            if let Some(entry) = store.get_mut(jwks_uri) {
+                entry.refetched_for_kid = true;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -237,6 +272,9 @@ pub fn verify_jwt_with_jwks<T: serde::de::DeserializeOwned>(
     let kid = extract_jwt_kid(token)?;
     let resolved_uri = resolve_jwks_uri(issuer, jwks_uri)?;
     get_or_fetch_cache(&resolved_uri)?;
+    if let Some(k) = &kid {
+        refetch_once_for_unknown_kid(&resolved_uri, k)?;
+    }
 
     let store = JWKS_STORE.lock().unwrap_or_else(|e| e.into_inner());
     let entry = store

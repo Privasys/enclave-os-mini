@@ -43,6 +43,16 @@ mod tests {
     }
 
     #[test]
+    fn new_users_are_bounded_per_window() {
+        let t0 = 1_000_000;
+        for _ in 0..NEW_USERS_PER_WINDOW {
+            assert!(allow_new_user(t0));
+        }
+        assert!(!allow_new_user(t0 + 1));
+        assert!(allow_new_user(t0 + NEW_USERS_WINDOW_SECS));
+    }
+
+    #[test]
     fn no_session_is_issued_for_an_owner_subject() {
         // The Owner gate and configure compare the caller with the owners
         // team, whose members are platform subjects. A session can only
