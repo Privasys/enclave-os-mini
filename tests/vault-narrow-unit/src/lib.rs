@@ -22,3 +22,6 @@ pub mod mutability;
 
 #[path = "../../../crates/enclave-os-vault/src/anchor_state.rs"]
 pub mod anchor_state;
+
+#[path = "../../../crates/enclave-os-vault/src/carry_freeze.rs"]
+pub mod carry_freeze;

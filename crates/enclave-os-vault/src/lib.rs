@@ -15,6 +15,7 @@
 //! dependencies.
 
 pub mod anchor_state;
+pub mod carry_freeze;
 pub mod approvals;
 pub mod audit;
 pub mod crypto;
@@ -240,6 +241,9 @@ impl EnclaveModule for VaultModule {
                 pending_id,
                 binding,
             } => handle_promote_pending(&handle, pending_id, binding, ctx),
+            VaultRequest::FreezeForCarry { handle, policy_version, seconds } => {
+                anchor::handle_freeze_for_carry(&handle, policy_version, seconds, ctx)
+            }
             VaultRequest::RetireTee { handle, tee_index, binding } => {
                 anchor::handle_retire_tee(&handle, tee_index, binding, ctx)
             }
@@ -672,6 +676,8 @@ mod step1_tests {
             pending_profiles: Vec::new(),
             audit_next_seq: 0,
             next_pending_id: 0,
+            carry_freeze: None,
+            carry_freezes_started: Vec::new(),
             threshold_vaults: Vec::new(),
             key_check: None,
             renewed_in_place_from: renewed_in_place_from.map(String::from),
@@ -836,6 +842,8 @@ mod tombstone_tests {
             pending_profiles: Vec::new(),
             audit_next_seq: 0,
             next_pending_id: 0,
+            carry_freeze: None,
+            carry_freezes_started: Vec::new(),
             threshold_vaults: Vec::new(),
             key_check: None,
             renewed_in_place_from: None,
@@ -1087,6 +1095,8 @@ mod tombstone_tests {
             pending_profiles: Vec::new(),
             audit_next_seq: 0,
             next_pending_id: 0,
+            carry_freeze: None,
+            carry_freezes_started: Vec::new(),
             threshold_vaults: Vec::new(),
             key_check: None,
             renewed_in_place_from: None,

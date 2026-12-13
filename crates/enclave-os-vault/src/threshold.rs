@@ -755,6 +755,8 @@ fn store_record(
         pending_profiles: Vec::new(),
         audit_next_seq,
         next_pending_id: 0,
+        carry_freeze: None,
+        carry_freezes_started: Vec::new(),
         threshold_vaults: p.vaults.clone(),
         key_check: None,
         renewed_in_place_from: None,

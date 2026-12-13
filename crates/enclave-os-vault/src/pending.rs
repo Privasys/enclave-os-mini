@@ -95,6 +95,11 @@ pub(crate) fn handle_stage_pending(
         Err(e) => return e,
     };
     let caller = caller_str(ctx);
+    // A stage can add access (auto-accept): it waits while the key is carried.
+    if let Err(e) = crate::anchor::refuse_widening(&record) {
+        let _ = audit_denial(ctx, &mut record, "StagePendingProfile", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
     let stager = match check_stage_authority(&record, ctx) {
         Ok(s) => s,
         Err(e) => {
@@ -266,6 +271,11 @@ pub(crate) fn handle_promote_pending(
         Err(e) => return e,
     };
     let caller = caller_str(ctx);
+    // A promote adds access: it waits while the key is carried.
+    if let Err(e) = crate::anchor::refuse_widening(&record) {
+        let _ = audit_denial(ctx, &mut record, "PromotePendingProfile", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
 
     // Resolve the target pending profile up front so an `OidcStepUp`
     // `operation_bound` condition can be checked against THIS promote's

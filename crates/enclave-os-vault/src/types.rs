@@ -289,6 +289,16 @@ pub enum VaultRequest {
         binding: Option<BindingV2Request>,
     },
 
+    /// Freeze this key against widening changes while its enclave carries it
+    /// to another group (carry_freeze.rs): `policy_version` must be the
+    /// current one; at most 600 seconds and 3 freezes an hour. Narrowing
+    /// changes still apply, and end the freeze.
+    FreezeForCarry {
+        handle: String,
+        policy_version: u32,
+        seconds: u64,
+    },
+
     /// Drop a pending profile without promoting it.
     RevokePendingProfile { handle: String, pending_id: u32 },
 
@@ -519,6 +529,12 @@ pub enum VaultResponse {
     MacTag {
         mac: Vec<u8>,
         alg: &'static str,
+    },
+    /// A freeze for a carry, in force until `until` while the policy stays at
+    /// `policy_version`.
+    CarryFrozen {
+        policy_version: u32,
+        until: u64,
     },
     /// An anchor's state, after a read, an advance or a sync.
     AnchorState {
@@ -1355,6 +1371,13 @@ pub struct KeyRecord {
     /// Monotonic counter for [`PendingProfile::id`] allocation.
     #[serde(default)]
     pub next_pending_id: u32,
+    /// A freeze against widening while the key is carried to another group
+    /// (carry_freeze.rs).
+    #[serde(default)]
+    pub carry_freeze: Option<crate::carry_freeze::CarryFreeze>,
+    /// When the last hour's freezes started (unix seconds).
+    #[serde(default)]
+    pub carry_freezes_started: Vec<u64>,
     /// Threshold keys: the participants' endpoints, participant `i` at
     /// `threshold_vaults[i - 1]`. Empty for other keys.
     #[serde(default)]
