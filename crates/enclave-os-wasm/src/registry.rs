@@ -366,7 +366,8 @@ fn rotate_vault_backed_key(
     if narrow && gone_plan.is_some() {
         return Err("vaultkey: narrow: a move off gone members is not narrowed".into());
     }
-    let read_cfg = gone_plan.as_ref().map(|(_, left)| left).unwrap_or(old_cfg);
+    let read_cfg_owned: vaultkey::VaultConfig = gone_plan.as_ref().map(|(_, left)| left.clone()).unwrap_or_else(|| old_cfg.clone());
+    let read_cfg = &read_cfg_owned;
     // A renewal that carries the key to other vaults freezes it on the source
     // first, at the policy it reads now, and checks after its write that the
     // source still holds that policy. An owner's narrowing during the carry
