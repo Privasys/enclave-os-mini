@@ -98,6 +98,41 @@ use crate::types::{
     AttestationProfile, Condition, KeyPolicy, Mutability, Operation, OperationRule, PolicyField, Principal, PrincipalRef,
 };
 
+/// Keys whose enclave may only move to new releases of itself, and whose old
+/// releases can be retired: anchors, and an app's F5 derivation key, whose
+/// handle is exactly `apps.privasys.org/<32 lowercase hex>/f5/derive`.
+pub fn release_bound(key_type: crate::types::KeyType, handle: &str) -> bool {
+    key_type == crate::types::KeyType::Anchor
+        || (key_type == crate::types::KeyType::HmacSha256Key && is_f5_derive_handle(handle))
+}
+
+fn is_f5_derive_handle(handle: &str) -> bool {
+    let Some(rest) = handle.strip_prefix("apps.privasys.org/") else {
+        return false;
+    };
+    let Some(id) = rest.strip_suffix("/f5/derive") else {
+        return false;
+    };
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether enclave `index` may be retired: it exists, it is not the last
+/// one, and no rule names an enclave by index (they name AnyTee), so the
+/// others keep their access.
+pub fn check_retire(policy: &KeyPolicy, index: usize) -> Result<(), String> {
+    let tees = &policy.principals.tees;
+    if index >= tees.len() {
+        return Err(format!("no enclave at index {index}"));
+    }
+    if tees.len() == 1 {
+        return Err("the last enclave of a key is never retired".into());
+    }
+    if policy.operations.iter().any(|r| r.principals.iter().any(|p| matches!(p, PrincipalRef::Tee(_)))) {
+        return Err("a key whose rules name an enclave by index cannot retire one".into());
+    }
+    Ok(())
+}
+
 /// The app image digest OID (4.2): the one required value a promote of an
 /// anchor's enclave may change.
 pub const APP_IMAGE_DIGEST_OID: &str = "1.3.6.1.4.1.65230.4.2";
@@ -256,6 +291,34 @@ mod tests {
         assert!(check_promote(&tees, &profile(&[(APP_IMAGE_DIGEST_OID, "d2")], "https://as")).is_err());
         assert!(check_promote(&tees, &profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d2"), ("1.2.3", "x")], "https://as")).is_err());
         assert!(check_promote(&tees, &profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d2")], "https://other")).is_err());
+    }
+
+    #[test]
+    fn retire_keeps_at_least_one_enclave_and_needs_anytee_rules() {
+        let mut p = policy("", IMM, "");
+        // Creation policy names Tee(0): retire refused, and one enclave only.
+        assert!(check_retire(&p, 0).is_err());
+        p.operations[0].principals = vec![PrincipalRef::AnyTee];
+        assert!(check_retire(&p, 0).unwrap_err().contains("last"));
+        let second = p.principals.tees[0].clone();
+        p.principals.tees.push(second);
+        check_retire(&p, 0).unwrap();
+        assert!(check_retire(&p, 2).is_err());
+    }
+
+    #[test]
+    fn release_bound_keys_are_anchors_and_the_exact_f5_derive_handle() {
+        use crate::types::KeyType;
+        assert!(release_bound(KeyType::Anchor, "apps.privasys.org/x/anchors/status-1"));
+        let id = "304e0fe62f80473aa8c768916de8db65";
+        assert!(release_bound(KeyType::HmacSha256Key, &format!("apps.privasys.org/{id}/f5/derive")));
+        // Another path containing "/f5/", another app id form, a suffix: not bound.
+        assert!(!release_bound(KeyType::HmacSha256Key, &format!("apps.privasys.org/{id}/data/f5/derive")));
+        assert!(!release_bound(KeyType::HmacSha256Key, &format!("apps.privasys.org/{id}/f5/derive/v2")));
+        assert!(!release_bound(KeyType::HmacSha256Key, "apps.privasys.org/x/f5/derive"));
+        assert!(!release_bound(KeyType::HmacSha256Key, &format!("apps.privasys.org/{}/f5/derive", id.to_uppercase())));
+        assert!(!release_bound(KeyType::HmacSha256Key, &format!("other.example/{id}/f5/derive")));
+        assert!(!release_bound(KeyType::RawShare, &format!("apps.privasys.org/{id}/f5/derive")));
     }
 
     #[test]

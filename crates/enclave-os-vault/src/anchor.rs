@@ -124,3 +124,44 @@ pub(crate) fn handle_sync(handle: &str, version: u64, hash_b64: &str, ctx: &Requ
         Sync::Stale(cur) => refused("anchor_stale_sync", cur),
     }
 }
+
+/// Retire enclave `index` of an anchor or an F5 key: the promote rule (the
+/// owner's step-up) bound to the retired profile, never the last one.
+pub(crate) fn handle_retire_tee(
+    handle: &str,
+    index: u32,
+    binding: Option<crate::types::BindingV2Request>,
+    ctx: &RequestContext,
+) -> VaultResponse {
+    let mut record = match load_for(handle, ctx) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let caller = caller_str(ctx);
+    if !crate::anchor_state::release_bound(record.key_type, handle) {
+        return VaultResponse::Error("only anchors and F5 keys retire an enclave".into());
+    }
+    let i = index as usize;
+    let digest = match record.policy.principals.tees.get(i) {
+        Some(crate::types::Principal::Tee(p)) => crate::policy::profile_binding_digest(p),
+        _ => return VaultResponse::Error(format!("no enclave at index {index}")),
+    };
+    let op_binding = crate::policy::OpBinding {
+        policy_version: record.policy_version,
+        v2: Some(crate::policy::OpBindingV2::from_request("retire-tee", Ok(digest), binding)),
+    };
+    if let Err(e) = evaluate_op(&record.policy, Operation::PromoteProfile, handle, ctx, Some(&op_binding)) {
+        let _ = audit_denial(ctx, &mut record, "RetireTee", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
+    if let Err(e) = crate::anchor_state::check_retire(&record.policy, i) {
+        let _ = audit_denial(ctx, &mut record, "RetireTee", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
+    record.policy.principals.tees.remove(i);
+    record.policy_version = record.policy_version.saturating_add(1);
+    if let Err(e) = audit_and_save(&mut record, "RetireTee", &caller, AuditDecision::Allowed, &format!("tees[{index}]")) {
+        return e;
+    }
+    VaultResponse::PolicyUpdated { policy_version: record.policy_version }
+}

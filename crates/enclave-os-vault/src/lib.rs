@@ -240,6 +240,9 @@ impl EnclaveModule for VaultModule {
                 pending_id,
                 binding,
             } => handle_promote_pending(&handle, pending_id, binding, ctx),
+            VaultRequest::RetireTee { handle, tee_index, binding } => {
+                anchor::handle_retire_tee(&handle, tee_index, binding, ctx)
+            }
             VaultRequest::RevokePendingProfile { handle, pending_id } => {
                 handle_revoke_pending(&handle, pending_id, ctx)
             }

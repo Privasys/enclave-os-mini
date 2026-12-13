@@ -278,6 +278,17 @@ pub enum VaultRequest {
         binding: Option<BindingV2Request>,
     },
 
+    /// Remove one of the key's enclaves (an older release), on the same rule
+    /// as a promote: the owner's step-up, bound (binding v2 op "retire-tee")
+    /// to the retired profile's digest. Anchors and F5 keys only; the last
+    /// enclave is never retired.
+    RetireTee {
+        handle: String,
+        tee_index: u32,
+        #[serde(default)]
+        binding: Option<BindingV2Request>,
+    },
+
     /// Drop a pending profile without promoting it.
     RevokePendingProfile { handle: String, pending_id: u32 },
 
