@@ -94,7 +94,57 @@ pub fn sync(stored: AnchorState, offered: AnchorState) -> Sync {
     }
 }
 
-use crate::types::{Condition, KeyPolicy, Mutability, Operation, OperationRule, PolicyField, PrincipalRef};
+use crate::types::{
+    AttestationProfile, Condition, KeyPolicy, Mutability, Operation, OperationRule, PolicyField, Principal, PrincipalRef,
+};
+
+/// The app image digest OID (4.2): the one required value a promote of an
+/// anchor's enclave may change.
+pub const APP_IMAGE_DIGEST_OID: &str = "1.3.6.1.4.1.65230.4.2";
+
+/// A promote on an anchor may bring in a new release of the same enclave
+/// and nothing else: a profile identical to the anchor's first enclave except
+/// its measurements (a runtime roll) and the value of OID 4.2 (a new image).
+/// The app id and every other required OID keep their values, and the
+/// attestation servers and TCB rule stay as they are.
+pub fn check_promote(tees: &[Principal], new: &AttestationProfile) -> Result<(), String> {
+    let Some(Principal::Tee(first)) = tees.first() else {
+        return Err("an Anchor has no enclave to promote from".into());
+    };
+    let same = |a: &dyn erased::Ser, b: &dyn erased::Ser| a.json() == b.json();
+    if !same(&first.attestation_servers, &new.attestation_servers) {
+        return Err("a promote on an Anchor keeps its attestation servers".into());
+    }
+    if !same(&first.acceptable_tcb_statuses, &new.acceptable_tcb_statuses) {
+        return Err("a promote on an Anchor keeps its TCB rule".into());
+    }
+    let mut old: Vec<(&str, &str)> = first.required_oids.iter().map(|r| (r.oid.as_str(), r.value.as_str())).collect();
+    let mut cand: Vec<(&str, &str)> = new.required_oids.iter().map(|r| (r.oid.as_str(), r.value.as_str())).collect();
+    old.sort();
+    cand.sort();
+    let old_oids: Vec<&str> = old.iter().map(|p| p.0).collect();
+    let new_oids: Vec<&str> = cand.iter().map(|p| p.0).collect();
+    if old_oids != new_oids {
+        return Err("a promote on an Anchor keeps exactly the same required OIDs".into());
+    }
+    for ((o, a), (_, b)) in old.iter().zip(cand.iter()) {
+        if *o != APP_IMAGE_DIGEST_OID && a != b {
+            return Err(format!("a promote on an Anchor may change only OID {APP_IMAGE_DIGEST_OID}, not {o}"));
+        }
+    }
+    Ok(())
+}
+
+mod erased {
+    pub trait Ser {
+        fn json(&self) -> String;
+    }
+    impl<T: serde::Serialize> Ser for T {
+        fn json(&self) -> String {
+            serde_json::to_string(self).unwrap_or_default()
+        }
+    }
+}
 
 const ANCHOR_OPS: [Operation; 3] = [Operation::ReadAnchor, Operation::AdvanceAnchor, Operation::SyncAnchor];
 
@@ -184,6 +234,28 @@ mod tests {
         assert!(check_policy(&policy("", r#""Mutability","Owner""#, ""), false).is_err());
         // A person allowed to change any field.
         assert!(check_policy(&policy("", IMM, r#""Tees""#), false).is_err());
+    }
+
+    fn profile(oids: &[(&str, &str)], server: &str) -> AttestationProfile {
+        let o: Vec<String> = oids.iter().map(|(k, v)| format!(r#"{{"oid":"{k}","value":"{v}"}}"#)).collect();
+        serde_json::from_str(&format!(
+            r#"{{"name":"av","measurements":[{{"Mrenclave":"ab"}}],"attestation_servers":[{{"url":"{server}"}}],"required_oids":[{}]}}"#,
+            o.join(",")
+        ))
+        .unwrap()
+    }
+    const APP: &str = "1.3.6.1.4.1.65230.4.1";
+
+    #[test]
+    fn a_promote_may_change_only_the_image_digest() {
+        let first = profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d1")], "https://as");
+        let tees = vec![Principal::Tee(first)];
+        check_promote(&tees, &profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d2")], "https://as")).unwrap();
+        // Another app id, a dropped or added OID, another server: refused.
+        assert!(check_promote(&tees, &profile(&[(APP, "bb"), (APP_IMAGE_DIGEST_OID, "d2")], "https://as")).is_err());
+        assert!(check_promote(&tees, &profile(&[(APP_IMAGE_DIGEST_OID, "d2")], "https://as")).is_err());
+        assert!(check_promote(&tees, &profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d2"), ("1.2.3", "x")], "https://as")).is_err());
+        assert!(check_promote(&tees, &profile(&[(APP, "aa"), (APP_IMAGE_DIGEST_OID, "d2")], "https://other")).is_err());
     }
 
     #[test]

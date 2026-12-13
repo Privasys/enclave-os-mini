@@ -344,6 +344,13 @@ pub(crate) fn handle_promote_pending(
         );
         return VaultResponse::Error(msg);
     }
+    // An anchor's enclave may only move to a new release of itself.
+    if record.key_type == KeyType::Anchor {
+        if let Err(e) = crate::anchor_state::check_promote(&record.policy.principals.tees, &record.pending_profiles[pos].profile) {
+            let _ = audit_denial(ctx, &mut record, "PromotePendingProfile", &caller, AuditDecision::Denied, &e);
+            return VaultResponse::Error(e);
+        }
+    }
     let pending = record.pending_profiles.remove(pos);
     record
         .policy
