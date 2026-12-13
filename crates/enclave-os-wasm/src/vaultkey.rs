@@ -254,6 +254,14 @@ enum VaultRequest {
         handle: String,
     },
     GetVaultIdentity,
+    FreezeForCarry {
+        handle: String,
+        policy_version: u32,
+        seconds: u64,
+    },
+    DiscardCarry {
+        handle: String,
+    },
 }
 
 /// Subset of the server's `VaultResponse` we care about.
@@ -269,6 +277,8 @@ struct VaultResponse {
     vault_identity: Option<VaultIdentityResp>,
     #[serde(rename = "KeyInfo")]
     key_info: Option<KeyInfoResp>,
+    #[serde(rename = "CarryFrozen")]
+    carry_frozen: Option<serde_json::Value>,
     #[serde(rename = "Error")]
     error: Option<String>,
 }
@@ -608,6 +618,91 @@ fn constellation_identity(
         billing_id: billing.unwrap_or_default(),
         narrow_capable,
     }))
+}
+
+/// How long a carry freezes its source key against widening (the vault's
+/// maximum is 600 s).
+const CARRY_FREEZE_SECONDS: u64 = 600;
+
+/// Freeze `handle` on every source vault at `policy_version` for the carry.
+/// Widening changes then wait; narrowing ones still apply and move the
+/// version. The freeze only spares a redo: the re-read after the write is the
+/// check that catches any change. A vault built before the freeze does not
+/// know the request and echoes it unanswered: the carry then runs unfrozen,
+/// relying on the re-read, and says so (Ok(false)). Any refusal by a vault
+/// that knows the request (a stale version, a freeze already held, the hourly
+/// limit) fails the carry. Returns whether every vault froze the key.
+pub fn freeze_for_carry(
+    cfg: &VaultConfig,
+    handle: &str,
+    policy_version: u32,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<bool, String> {
+    let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
+        .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
+    let policy = build_ratls_policy(cfg, code_hash, app_id)?;
+    let mut all_frozen = true;
+    for ep in &cfg.endpoints {
+        let req = VaultRequest::FreezeForCarry {
+            handle: handle.into(),
+            policy_version,
+            seconds: CARRY_FREEZE_SECONDS,
+        };
+        match call_vault_response(ep, &req, &root_store, &policy) {
+            Ok(Some(vr)) if vr.carry_frozen.is_some() => {}
+            // An older build: it does not know the request.
+            Ok(None) => all_frozen = false,
+            Ok(Some(_)) => return Err(format!("vaultkey: {ep} did not freeze {handle:?} for the carry")),
+            Err(e) => return Err(format!("vaultkey: {ep} refused to freeze {handle:?} for the carry: {e}")),
+        }
+    }
+    Ok(all_frozen)
+}
+
+/// Discard a just-carried, unused generation on every target vault, after the
+/// source changed during the carry. Returns the vaults that refused (their
+/// copy stays, and is logged as a stale key generation).
+pub fn discard_carry(cfg: &VaultConfig, handle: &str, code_hash: &[u8], app_id: Option<&[u8]>) -> Vec<String> {
+    let mut refused = Vec::new();
+    let root_store = match root_store_from_der(cfg.ca_roots_der.iter().cloned()) {
+        Ok(r) => r,
+        Err(_) => return cfg.endpoints.clone(),
+    };
+    let policy = match build_ratls_policy(cfg, code_hash, app_id) {
+        Ok(p) => p,
+        Err(_) => return cfg.endpoints.clone(),
+    };
+    for ep in &cfg.endpoints {
+        let req = VaultRequest::DiscardCarry { handle: handle.into() };
+        let body = match serde_json::to_vec(&req) {
+            Ok(b) => b,
+            Err(_) => {
+                refused.push(ep.clone());
+                continue;
+            }
+        };
+        let url = format!("https://{ep}/data");
+        let ok = match https_fetch("POST", &url, &[], Some(&body), &root_store, Some(&policy)) {
+            Ok(r) => (200..300).contains(&r.status) && r.body.trim_ascii() == b"\"KeyDeleted\"",
+            Err(_) => false,
+        };
+        if !ok {
+            refused.push(ep.clone());
+        }
+    }
+    refused
+}
+
+/// The key's current policy and version, read fresh from every source vault
+/// (all must agree), for a carry's check before and after its write.
+pub fn source_policy(
+    cfg: &VaultConfig,
+    handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<(serde_json::Value, u32), String> {
+    read_current_policy(cfg, handle, code_hash, app_id)
 }
 
 /// The key's current policy and version, read fresh from the source vaults:

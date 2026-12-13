@@ -367,6 +367,24 @@ fn rotate_vault_backed_key(
         return Err("vaultkey: narrow: a move off gone members is not narrowed".into());
     }
     let read_cfg = gone_plan.as_ref().map(|(_, left)| left).unwrap_or(old_cfg);
+    // A renewal that carries the key to other vaults freezes it on the source
+    // first, at the policy it reads now, and checks after its write that the
+    // source still holds that policy. An owner's narrowing during the carry
+    // applies on the source (it is never refused), and the carry is then
+    // discarded and redone from the narrower policy: it is never lost.
+    let carrying = renew && read_cfg.endpoints != new_cfg.endpoints;
+    let source_before = if carrying {
+        let (p, v) = vaultkey::source_policy(read_cfg, old_handle, code_hash, app_id_slice)?;
+        if !vaultkey::freeze_for_carry(read_cfg, old_handle, v, code_hash, app_id_slice)? {
+            enclave_os_common::enclave_log_info!(
+                "vaultkey: {}: the source vaults predate the carry freeze; carrying unfrozen, checked by the re-read",
+                old_handle
+            );
+        }
+        Some((p, v))
+    } else {
+        None
+    };
     // Old KEK: the key already exists, so export it (a grant is only needed to
     // CREATE). A policy denial here is the upgrade gate, not a first boot.
     let (old_kek, _) = vaultkey::resolve_or_provision(
@@ -411,6 +429,22 @@ fn rotate_vault_backed_key(
         // Whether this call created the handle or a retry found it, it must
         // hold the KEK the app has now, or the app would lose its data.
         check_renewed(&old_kek, &new_kek, old_handle, new_handle)?;
+    }
+    if let Some(before) = &source_before {
+        let after = vaultkey::source_policy(read_cfg, old_handle, code_hash, app_id_slice);
+        if after.as_ref().ok() != Some(before) {
+            let refused = vaultkey::discard_carry(new_cfg, new_handle, code_hash, app_id_slice);
+            if !refused.is_empty() {
+                enclave_os_common::enclave_log_error!(
+                    "STALE KEY GENERATION {} on {:?}: the source changed during the carry and these vaults kept it",
+                    new_handle,
+                    refused
+                );
+            }
+            return Err(format!(
+                "vaultkey: {old_handle} changed on its source vaults during the carry; {new_handle} was discarded, carry again to the next generation"
+            ));
+        }
     }
 
     // The new generation's derived direct-TLS branch. It is used only by an
