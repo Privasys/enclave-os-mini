@@ -7,11 +7,15 @@ Standard TLS proves that a client is talking to the holder of a private key. It 
 RA-TLS ties the TLS key of an enclave to a hardware attestation quote. A client that completes the RA-TLS exchange holds cryptographic evidence of:
 
 1. **What code is running**: the `MRENCLAVE` measurement of the enclave binary (SGX).
-2. **Who signed the code**: the `MRSIGNER` identity of the enclave author's signing key.
+2. **Who signed the code**: the `MRSIGNER` identity of the enclave author's signing key. For Enclave OS Mini builds this identifies nothing: see [Pin MRENCLAVE, never MRSIGNER](#pin-mrenclave-never-mrsigner).
 3. **That the quote belongs to this TLS key and, in challenge mode, to this connection**: the quote's 64-byte `report_data` commits to the leaf certificate's public key and to a value derived from the TLS session.
 4. **What configuration the enclave is using**: Privasys X.509 extensions on the leaf certificate carrying configuration hashes, Merkle roots and workload identities.
 
 The client can refuse to send protected traffic to an enclave running unknown code, a wrong version or an unexpected configuration, without trusting the server operator.
+
+### Pin MRENCLAVE, never MRSIGNER
+
+Enclave OS Mini builds, vaults and WebAssembly runtimes alike, are signed with a fresh signing key that each build generates and nobody keeps under any custody: it is not stored, not protected and not reused, and no one can vouch that a copy was not kept. Their `ProdID` and `ISVSVN` are both 0. A `MRSIGNER` value therefore identifies no author and no product line: pinning it would mean trusting whoever might have kept that one key. To trust an Enclave OS Mini enclave, pin its `MRENCLAVE`, taken from the `mrenclave.txt` (production) or `mrenclave.dev.txt` (dev) published with each release, and update the pin with each release. The `mr_signer` policy field stays available for other SGX enclaves whose signing key is properly held.
 
 ## RA-TLS v2 in one paragraph
 

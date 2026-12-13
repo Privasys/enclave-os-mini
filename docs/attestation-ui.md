@@ -74,7 +74,7 @@ Displays the Intel SGX DCAP quote extracted from the certificate:
 | Format | Binary quote format (e.g., `DCAP V4`) |
 | Version | Quote structure version |
 | **MRENCLAVE** | SHA-256 hash of the enclave binary. Uniquely identifies the exact enclave build. Pin this value to ensure you're talking to the correct enclave code. |
-| **MRSIGNER** | Hash of the enclave signer's public key. Identifies who built the enclave. |
+| **MRSIGNER** | Hash of the enclave signer's public key. For Enclave OS Mini builds it identifies nothing (a fresh, unprotected key per build): pin MRENCLAVE instead. See [RA-TLS: Pin MRENCLAVE, never MRSIGNER](ra-tls.md#pin-mrenclave-never-mrsigner). |
 | **Report Data** | 64-byte binding: `SHA-512(SHA-256(pubkey) ‖ nonce)`. In challenge mode, the UI auto-verifies this against the submitted nonce. |
 | OID | The x.509 extension OID containing the raw quote (`1.2.840.113741.1.13.1.0`) |
 
