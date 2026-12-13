@@ -555,7 +555,7 @@ pub(crate) fn expired(record: &KeyRecord) -> bool {
     // their enclave with the same state or material (the F5 key decides the
     // verifier's published keys): they do not expire. Their old enclaves are
     // retired instead (RetireTee).
-    if crate::anchor_state::release_bound(record.key_type, &record.handle) {
+    if crate::anchor_state::never_expires(record.key_type, &record.handle) {
         return false;
     }
     now_secs().map_or(true, |now| now > record.expires_at)

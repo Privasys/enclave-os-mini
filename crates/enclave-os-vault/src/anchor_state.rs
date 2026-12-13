@@ -116,6 +116,12 @@ fn is_f5_derive_handle(handle: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Keys the vault never expires: anchors and the F5 derivation key, which
+/// their enclave could not re-create with the same state or material.
+pub fn never_expires(key_type: crate::types::KeyType, handle: &str) -> bool {
+    release_bound(key_type, handle)
+}
+
 /// Whether enclave `index` may be retired: it exists, it is not the last
 /// one, and no rule names an enclave by index (they name AnyTee), so the
 /// others keep their access.
@@ -319,6 +325,17 @@ mod tests {
         assert!(!release_bound(KeyType::HmacSha256Key, &format!("apps.privasys.org/{}/f5/derive", id.to_uppercase())));
         assert!(!release_bound(KeyType::HmacSha256Key, &format!("other.example/{id}/f5/derive")));
         assert!(!release_bound(KeyType::RawShare, &format!("apps.privasys.org/{id}/f5/derive")));
+    }
+
+    #[test]
+    fn anchors_and_the_f5_derive_key_never_expire_and_nothing_else_is_exempt() {
+        use crate::types::KeyType;
+        let id = "304e0fe62f80473aa8c768916de8db65";
+        assert!(never_expires(KeyType::Anchor, &format!("apps.privasys.org/{id}/anchors/status-1")));
+        assert!(never_expires(KeyType::HmacSha256Key, &format!("apps.privasys.org/{id}/f5/derive")));
+        assert!(!never_expires(KeyType::HmacSha256Key, &format!("apps.privasys.org/{id}/data/f5/derive")));
+        assert!(!never_expires(KeyType::RawShare, &format!("apps.privasys.org/{id}/storage-kek/v1")));
+        assert!(!never_expires(KeyType::Aes256GcmKey, &format!("apps.privasys.org/{id}/f5/derive")));
     }
 
     #[test]
