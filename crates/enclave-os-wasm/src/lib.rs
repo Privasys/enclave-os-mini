@@ -83,6 +83,7 @@ pub mod sovereign_seal;
 pub mod sgx_platform;
 pub mod vaultkey;
 pub mod export_rules;
+pub mod owner_authz;
 pub mod wasi;
 pub mod wasm_docs;
 
@@ -761,11 +762,9 @@ impl WasmModule {
         if registry.config_api_function(&call.app) == Some(call.function.as_str()) {
             let owners = registry.app_owners(&call.app);
             let app_id = registry.app_id(&call.app);
-            let permissions = registry.app_permissions(&call.app).cloned();
-            let role_store = build_app_role_store(&registry, &call.app);
             drop(registry);
             return self
-                .check_configure_authz(call, owners, app_id, permissions.as_ref(), role_store.as_ref())
+                .check_configure_authz(call, owners, app_id, crate::owner_authz::Authority::OwnerOrAdmin)
                 .map(Some);
         }
 
@@ -847,7 +846,7 @@ impl WasmModule {
                 })?;
                 (reg.app_owners(&call.app), reg.app_id(&call.app))
             };
-            let auth = self.check_configure_authz(call, owners, app_id, Some(&permissions), role_store.as_ref())?;
+            let auth = self.check_configure_authz(call, owners, app_id, crate::owner_authz::Authority::Owner)?;
             return Ok(Some(auth));
         }
 
@@ -965,8 +964,7 @@ impl WasmModule {
         call: &WasmCall,
         owners: Vec<String>,
         app_id: Option<[u8; 16]>,
-        permissions: Option<&AppPermissions>,
-        role_store: Option<&enclave_os_kvstore::SealedKvStore>,
+        want: crate::owner_authz::Authority,
     ) -> Result<AuthResult, Response> {
         let deny = |message: String| Response::Data(serialize_or_error(&WasmResult::Error { message }));
 
@@ -996,7 +994,10 @@ impl WasmModule {
             }
         };
 
-        // Primary: platform-issuer token + per-app config role.
+        // Only a token from the platform's identity provider can carry an
+        // owner's or admin's authority. App session tokens and tokens from
+        // an app's own provider never do: their subjects are not platform
+        // identities, so comparing them with the owners team proves nothing.
         if let Some(cfg) = enclave_os_common::oidc::global_oidc_config() {
             let platform = crate::protocol::AppOidcConfig {
                 issuer: cfg.issuer.clone(),
@@ -1005,64 +1006,45 @@ impl WasmModule {
                 roles_claim: cfg.role_claim.clone(),
             };
             if let Ok((roles, sub)) = verify_app_token(token, &platform) {
-                if let Some(id) = app_id {
-                    let hexid = enclave_os_common::hex::hex_encode(&id);
-                    let owner_role = format!("{}:app:{}:owner", cfg.audience, hexid);
-                    let admin_role = format!("{}:app:{}:admin", cfg.audience, hexid);
-                    if roles.iter().any(|r| r == &owner_role || r == &admin_role) {
-                        enclave_os_common::enclave_log_info!(
-                            "configure gate: app '{}' authorized by config role (sub={})",
-                            call.app,
-                            sub.as_deref().unwrap_or("?")
-                        );
-                        return Ok(AuthResult {
-                            roles,
-                            user_id: sub,
-                        });
-                    }
+                let hexid = app_id.map(|id| enclave_os_common::hex::hex_encode(&id));
+                let grant = crate::owner_authz::platform_grant(
+                    &roles,
+                    sub.as_deref(),
+                    &owners,
+                    &cfg.audience,
+                    hexid.as_deref(),
+                    want,
+                );
+                if let Some(how) = grant {
+                    enclave_os_common::enclave_log_info!(
+                        "owner gate ({:?}): app '{}' authorized by {:?} (sub={})",
+                        want,
+                        call.app,
+                        how,
+                        sub.as_deref().unwrap_or("?")
+                    );
+                    return Ok(AuthResult { roles, user_id: sub });
                 }
-                // Transitional: verified platform sub on the owners team
-                // (token predates the config-role backfill).
-                if let Some(s) = sub.as_deref() {
-                    if owners.iter().any(|o| o == s) {
-                        enclave_os_common::enclave_log_info!(
-                            "configure gate: app '{}' authorized by owners-list fallback (sub={} carries no config role yet — run the config-role backfill)",
-                            call.app,
-                            s
-                        );
-                        return Ok(AuthResult {
-                            roles,
-                            user_id: sub,
-                        });
-                    }
-                }
-                // A VERIFIED platform token without authority is a hard
-                // deny — re-checking it as an app token cannot add
-                // platform authority.
                 enclave_os_common::enclave_log_info!(
-                    "configure gate: app '{}' refused (platform token without authority, sub={})",
+                    "owner gate ({:?}): app '{}' refused (platform token without authority, sub={})",
+                    want,
                     call.app,
                     sub.as_deref().unwrap_or("?")
                 );
                 return Err(deny(format!(
-                    "configure is owner/admin-only: caller is not an owner/admin of app '{}'",
+                    "owner-only: caller is not an owner of app '{}'",
                     call.app,
                 )));
             }
-            // Not a platform token: refused below.
         }
-
-        // Only a token from the platform's identity provider can carry an
-        // owner's or admin's authority. App session tokens and tokens from
-        // an app's own provider never do: their subjects are not platform
-        // identities, so comparing them with the owners team proves nothing.
-        let _ = (permissions, role_store);
         enclave_os_common::enclave_log_info!(
-            "configure gate: app '{}' refused (no verified platform token with authority)",
+            "owner gate ({:?}): app '{}' refused (no verified platform token)",
+            want,
             call.app
         );
         Err(deny(format!(
-            "configure is owner/admin-only: caller is not an owner/admin of app '{}' (team has {} member(s))",
+            "owner-only: function '{}' on app '{}' requires a platform token from an owner (team has {} member(s))",
+            call.function,
             call.app,
             owners.len(),
         )))

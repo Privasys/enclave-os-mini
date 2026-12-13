@@ -64,6 +64,10 @@ jobs:
       - name: Test the FIDO2 user handles and sessions
         run: cargo test --manifest-path tests/fido2-handle-unit/Cargo.toml
 
+      # Which verified platform tokens carry an owner's authority (owner_authz.rs).
+      - name: Test the owner gate's platform authority
+        run: cargo test --manifest-path tests/wasm-owner-authz-unit/Cargo.toml
+
       # Enclave code reads the time only through the trusted-time choke
       # point. clippy.toml bans SystemTime::now, but the enclave crates
       # only build in the SGX container, so check the source here too.

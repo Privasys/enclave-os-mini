@@ -6,14 +6,16 @@
 //! A registration that does not extend a signed-in user creates a new user
 //! whose handle the enclave generates here. Callers never choose a handle, so
 //! none can name another user, and the prefix keeps every handle apart from
-//! the subjects of platform identities.
+//! the subjects the platform's identity provider issues.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 
-/// Prefix of every user handle the enclave issues. A platform identity's
-/// subject is URL-safe base64 and never contains ':', so a handle in this
-/// namespace can never equal one.
+/// Prefix of every user handle the enclave issues. The platform's identity
+/// provider never issues a subject that starts with it (its account ids are
+/// hex or URL-safe base64, and its provider sign-in subjects start with the
+/// provider's name, such as "google:"), and it refuses one that would, so a
+/// handle in this namespace can never equal a platform subject.
 pub const RUNTIME_HANDLE_PREFIX: &str = "fido2:";
 
 /// Whether `handle` was issued by an enclave registration.
