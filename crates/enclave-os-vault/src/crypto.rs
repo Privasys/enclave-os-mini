@@ -62,6 +62,12 @@ pub(crate) fn validate_material(
         KeyType::FrostEd25519 => {
             Err("a FrostEd25519 key is created by the FrostDkg rounds, not from material".into())
         }
+        KeyType::Anchor => {
+            if material != crate::anchor_state::AnchorState::GENESIS.encode().as_slice() {
+                return Err("an Anchor is created at version 0 with a zero hash".into());
+            }
+            Ok(None)
+        }
     }
 }
 

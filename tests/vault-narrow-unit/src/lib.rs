@@ -19,3 +19,6 @@ pub mod tee_servers;
 
 #[path = "../../../crates/enclave-os-vault/src/mutability.rs"]
 pub mod mutability;
+
+#[path = "../../../crates/enclave-os-vault/src/anchor_state.rs"]
+pub mod anchor_state;

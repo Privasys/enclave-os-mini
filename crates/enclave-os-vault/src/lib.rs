@@ -14,6 +14,7 @@
 //! See `docs/vault.md` for the full design and `Cargo.toml` for
 //! dependencies.
 
+pub mod anchor_state;
 pub mod approvals;
 pub mod audit;
 pub mod crypto;
@@ -38,6 +39,7 @@ pub mod tomb;
 pub mod types;
 pub mod v2;
 
+mod anchor;
 mod create;
 mod delete;
 mod ops;
@@ -211,6 +213,16 @@ impl EnclaveModule for VaultModule {
                 handle,
                 message_b64,
             } => handle_mac(&handle, &message_b64, ctx),
+            VaultRequest::ReadAnchor { handle } => anchor::handle_read(&handle, ctx),
+            VaultRequest::AdvanceAnchor {
+                handle,
+                from,
+                prev_hash_b64,
+                next_hash_b64,
+            } => anchor::handle_advance(&handle, from, &prev_hash_b64, &next_hash_b64, ctx),
+            VaultRequest::SyncAnchor { handle, version, hash_b64 } => {
+                anchor::handle_sync(&handle, version, &hash_b64, ctx)
+            }
 
             VaultRequest::ReadAuditLog {
                 handle,
@@ -536,6 +548,11 @@ fn rule_asks_approval(policy: &KeyPolicy, op: Operation) -> bool {
 /// Whether the key has expired. Without trusted time a key counts as
 /// expired: fail closed.
 pub(crate) fn expired(record: &KeyRecord) -> bool {
+    // An anchor holds no secret, and its enclave cannot re-create it with
+    // the same state: it does not expire.
+    if record.key_type == KeyType::Anchor {
+        return false;
+    }
     now_secs().map_or(true, |now| now > record.expires_at)
 }
 

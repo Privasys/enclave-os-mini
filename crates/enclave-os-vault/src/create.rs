@@ -460,6 +460,11 @@ pub(crate) fn handle_create(
         }
     }
     let exportable = chosen.exportable;
+    if key_type == KeyType::Anchor {
+        if let Err(e) = crate::anchor_state::check_policy(&chosen.policy, exportable) {
+            return VaultResponse::Error(e);
+        }
+    }
     let owner_sub = match owner_index_id(&chosen.policy) {
         Some(s) => s,
         None => return VaultResponse::Error("the key's owner is not an OIDC subject".into()),
@@ -549,6 +554,11 @@ pub(crate) fn handle_create(
         }
     }
 
+    // A new anchor is at its genesis, which this member has just written:
+    // it is synced for this run.
+    if key_type == KeyType::Anchor {
+        crate::anchor::mark_synced(handle);
+    }
     VaultResponse::KeyCreated {
         handle: handle.to_string(),
         expires_at,

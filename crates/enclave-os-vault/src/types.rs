@@ -216,6 +216,27 @@ pub enum VaultRequest {
         message_b64: String,
     },
 
+    // --- Anchors -----------------------------------------------------------
+    /// Read an anchor's state. Refused while this member is unsynced (after
+    /// every start, until a sync or an advance from the anchor's enclave).
+    ReadAnchor { handle: String },
+    /// Advance an anchor from (`from`, `prev_hash_b64`) to (`from` + 1,
+    /// `next_hash_b64`). A retry with the same next hash is answered again;
+    /// anything else is refused with the stored state.
+    AdvanceAnchor {
+        handle: String,
+        from: u64,
+        prev_hash_b64: String,
+        next_hash_b64: String,
+    },
+    /// Bring this member up to a quorum's state, never backwards, and mark it
+    /// synced.
+    SyncAnchor {
+        handle: String,
+        version: u64,
+        hash_b64: String,
+    },
+
     // --- Audit ------------------------------------------------------------
     /// Read the audit log for a key. Auditors and the owner may call.
     ReadAuditLog {
@@ -488,6 +509,19 @@ pub enum VaultResponse {
         mac: Vec<u8>,
         alg: &'static str,
     },
+    /// An anchor's state, after a read, an advance or a sync.
+    AnchorState {
+        version: u64,
+        hash_b64: String,
+    },
+    /// An anchor operation refused on its state: `code` is
+    /// "anchor_mismatch", "anchor_conflict", "anchor_stale_sync" or
+    /// "anchor_unsynced", with the state this member holds.
+    AnchorRefused {
+        code: String,
+        version: u64,
+        hash_b64: String,
+    },
 
     AuditLog {
         entries: Vec<AuditEntry>,
@@ -667,6 +701,10 @@ pub enum KeyType {
     /// created by the `FrostDkg*` rounds and used by the `FrostSign*` rounds
     /// (EdDSA, by the threshold of vaults together). Never exportable.
     FrostEd25519,
+    /// A version and a 32-byte hash that one app's enclave advances by
+    /// compare-and-set (anchor_state.rs). Every member keeps a whole copy.
+    /// Never exportable, and it does not expire: it holds no secret.
+    Anchor,
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +727,10 @@ pub enum Operation {
     Mac,
     /// Granted via [`VaultRequest::PromotePendingProfile`].
     PromoteProfile,
+    /// Anchors only.
+    ReadAnchor,
+    AdvanceAnchor,
+    SyncAnchor,
 }
 
 // ---------------------------------------------------------------------------
