@@ -551,9 +551,11 @@ fn rule_asks_approval(policy: &KeyPolicy, op: Operation) -> bool {
 /// Whether the key has expired. Without trusted time a key counts as
 /// expired: fail closed.
 pub(crate) fn expired(record: &KeyRecord) -> bool {
-    // An anchor holds no secret, and its enclave cannot re-create it with
-    // the same state: it does not expire.
-    if record.key_type == KeyType::Anchor {
+    // An anchor, and an app's F5 derivation key, cannot be re-created by
+    // their enclave with the same state or material (the F5 key decides the
+    // verifier's published keys): they do not expire. Their old enclaves are
+    // retired instead (RetireTee).
+    if crate::anchor_state::release_bound(record.key_type, &record.handle) {
         return false;
     }
     now_secs().map_or(true, |now| now > record.expires_at)
