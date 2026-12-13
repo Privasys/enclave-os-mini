@@ -834,85 +834,20 @@ impl WasmModule {
             return Ok(None);
         }
 
-        // Owner → restricted to the per-app owners team (the
-        // platform-OIDC `sub` claims that the management service
-        // shipped on `wasm_load.owners`). Used by the @config-api
-        // freeze-gate entrypoint so that only a developer on the
-        // owners team can initialise it. The platform `manager` role
-        // is NOT a substitute: managers can deploy any app, but an
-        // app's configure entrypoint is private to its owners team.
-        //
-        // The caller's identity is taken from the wasm_call's
-        // `app_auth` bearer (the end-user's OIDC token, forwarded by
-        // the management service), *not* from the RA-TLS Authorization
-        // header — that header carries the management service's own
-        // service-account token (used to authenticate to the enclave
-        // for `wasm_load` etc.) and would otherwise cause every
-        // legitimate owner-only call to fail with "not on the owners
-        // team" because the SA's `sub` is the platform itself.
+        // Owner → the per-app owners team, proved only by a token from the
+        // platform's identity provider: the same check as the app's
+        // configure entrypoint. App session tokens and tokens from an app's
+        // own provider never carry owner authority, whatever their subject.
         if *policy == FunctionPolicy::Owner {
-            // Find the owners list from the registry.
-            let owners: Vec<String> = {
+            let (owners, app_id) = {
                 let reg = self.registry.lock().map_err(|_| {
                     Response::Data(serialize_or_error(&WasmResult::Error {
                         message: String::from("registry lock poisoned"),
                     }))
                 })?;
-                reg.app_owners(&call.app)
+                (reg.app_owners(&call.app), reg.app_id(&call.app))
             };
-            if owners.is_empty() {
-                let err = WasmResult::Error {
-                    message: format!(
-                        "owner-only: app '{}' has no owners team configured; redeploy from the platform to populate it",
-                        call.app,
-                    ),
-                };
-                return Err(Response::Data(serialize_or_error(&err)));
-            }
-            let token_str = match call.app_auth.as_deref() {
-                Some(t) => t,
-                None => {
-                    let err = WasmResult::Error {
-                        message: format!(
-                            "owner-only: function '{}' on app '{}' requires the caller's platform OIDC bearer in app_auth",
-                            call.function, call.app,
-                        ),
-                    };
-                    return Err(Response::Data(serialize_or_error(&err)));
-                }
-            };
-            let auth = match verify_auth_token(token_str, &call.app, &permissions, role_store.as_ref()) {
-                Ok(a) => a,
-                Err(e) => {
-                    let err = WasmResult::Error {
-                        message: format!("owner-only: app_auth verification failed: {e}"),
-                    };
-                    return Err(Response::Data(serialize_or_error(&err)));
-                }
-            };
-            let caller_sub = match auth.user_id.as_deref() {
-                Some(s) => s,
-                None => {
-                    let err = WasmResult::Error {
-                        message: format!(
-                            "owner-only: app_auth on '{}' did not yield a caller identity (need OIDC JWT with 'sub')",
-                            call.app,
-                        ),
-                    };
-                    return Err(Response::Data(serialize_or_error(&err)));
-                }
-            };
-            if !owners.iter().any(|s| s == caller_sub) {
-                let err = WasmResult::Error {
-                    message: format!(
-                        "owner-only: caller '{}' is not on the owners team for app '{}' (team has {} member(s))",
-                        caller_sub, call.app, owners.len(),
-                    ),
-                };
-                return Err(Response::Data(serialize_or_error(&err)));
-            }
-            // Surface the caller's identity to the wasm app so it can
-            // log who configured it.
+            let auth = self.check_configure_authz(call, owners, app_id, Some(&permissions), role_store.as_ref())?;
             return Ok(Some(auth));
         }
 
@@ -1050,6 +985,10 @@ impl WasmModule {
         let token = match call.app_auth.as_deref() {
             Some(t) => t,
             None => {
+                enclave_os_common::enclave_log_info!(
+                    "configure gate: app '{}' refused (no app_auth)",
+                    call.app
+                );
                 return Err(deny(format!(
                     "configure is owner/admin-only: function '{}' on app '{}' requires the caller's platform OIDC bearer in app_auth",
                     call.function, call.app,
@@ -1100,31 +1039,28 @@ impl WasmModule {
                 // A VERIFIED platform token without authority is a hard
                 // deny — re-checking it as an app token cannot add
                 // platform authority.
+                enclave_os_common::enclave_log_info!(
+                    "configure gate: app '{}' refused (platform token without authority, sub={})",
+                    call.app,
+                    sub.as_deref().unwrap_or("?")
+                );
                 return Err(deny(format!(
                     "configure is owner/admin-only: caller is not an owner/admin of app '{}'",
                     call.app,
                 )));
             }
-            // Not a platform token — fall through to the pre-standard path.
+            // Not a platform token: refused below.
         }
 
-        // Pre-standard fallback: FIDO2 / app-OIDC verification + owners
-        // membership (the original Owner-policy behaviour), kept while
-        // clients migrate to platform bearers on configure.
-        if let Some(p) = permissions {
-            if !owners.is_empty() {
-                let auth = verify_auth_token(token, &call.app, p, role_store).map_err(|e| {
-                    deny(format!(
-                        "configure is owner/admin-only: app_auth verification failed: {e}"
-                    ))
-                })?;
-                if let Some(s) = auth.user_id.as_deref() {
-                    if owners.iter().any(|o| o == s) {
-                        return Ok(auth);
-                    }
-                }
-            }
-        }
+        // Only a token from the platform's identity provider can carry an
+        // owner's or admin's authority. App session tokens and tokens from
+        // an app's own provider never do: their subjects are not platform
+        // identities, so comparing them with the owners team proves nothing.
+        let _ = (permissions, role_store);
+        enclave_os_common::enclave_log_info!(
+            "configure gate: app '{}' refused (no verified platform token with authority)",
+            call.app
+        );
         Err(deny(format!(
             "configure is owner/admin-only: caller is not an owner/admin of app '{}' (team has {} member(s))",
             call.app,
@@ -2792,6 +2728,9 @@ fn verify_auth_token(
         let now = enclave_os_common::ocall::get_current_time()
             .map_err(|_| "cannot validate the session token: no trusted time".to_string())?;
         match enclave_os_fido2::sessions::validate_token_for_app(token, now, app) {
+            Ok(entry) if !enclave_os_fido2::is_runtime_handle(&entry.user_handle) => {
+                return Err("app session token invalid".into());
+            }
             Ok(entry) => {
                 let user_id = entry.user_handle.clone();
                 let roles = {

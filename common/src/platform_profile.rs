@@ -50,6 +50,32 @@ pub const ATTESTATION_SERVERS: &str = match option_env!("PRIVASYS_PROFILE_ATTEST
     None => "https://as.privasys.org/verify",
 };
 
+/// The FIDO2 relying party this build serves. Credentials are stored under it
+/// and session tokens carry it, so a host cannot move users to another one.
+pub const FIDO2_RP_ID: &str = match option_env!("PRIVASYS_PROFILE_FIDO2_RP_ID") {
+    Some(v) => v,
+    None => "privasys.org",
+};
+
+/// The FIDO2 relying party's display name.
+pub const FIDO2_RP_NAME: &str = match option_env!("PRIVASYS_PROFILE_FIDO2_RP_NAME") {
+    Some(v) => v,
+    None => "Privasys",
+};
+
+/// The authenticator models (AAGUIDs, lowercase hex, comma-separated) that
+/// registration offers and accepts: the Privasys Wallet by default. This only
+/// steers honest authenticators; it is not a security boundary.
+pub const FIDO2_AAGUIDS: &str = match option_env!("PRIVASYS_PROFILE_FIDO2_AAGUIDS") {
+    Some(v) => v,
+    None => "f47ac10b58cc4372a5670e02b2c3d479",
+};
+
+/// The compiled AAGUID allowlist.
+pub fn fido2_aaguids() -> Vec<&'static str> {
+    list(FIDO2_AAGUIDS)
+}
+
 /// The role claim this build reads.
 pub const ROLE_CLAIM: &str = "roles";
 /// The role names an `oidc` block carries when the host names none (the
@@ -147,6 +173,16 @@ pub fn idp_binding(issuer: &str, audience: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_compiled_fido2_profile_is_well_formed() {
+        assert!(!FIDO2_RP_ID.is_empty() && !FIDO2_RP_ID.contains(|c: char| c == '/' || c == ':' || c.is_whitespace()));
+        let aaguids = fido2_aaguids();
+        assert!(!aaguids.is_empty());
+        for a in aaguids {
+            assert!(a.len() == 32 && a.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{a}");
+        }
+    }
     use std::vec;
 
     fn oidc(issuer: &str, audience: &str) -> OidcConfig {

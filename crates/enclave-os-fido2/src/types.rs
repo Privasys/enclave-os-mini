@@ -351,6 +351,8 @@ pub struct FidoIdentity {
 pub struct SessionTokenEntry {
     /// Opaque user handle.
     pub user_handle: String,
+    /// The relying party the credential was used under.
+    pub rp_id: String,
     /// Credential ID used.
     pub credential_id: String,
     /// Browser session ID this token is bound to.

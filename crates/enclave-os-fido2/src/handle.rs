@@ -1,0 +1,30 @@
+// Copyright (c) Privasys. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
+
+//! User handles issued by the enclave.
+//!
+//! A registration that does not extend a signed-in user creates a new user
+//! whose handle the enclave generates here. Callers never choose a handle, so
+//! none can name another user, and the prefix keeps every handle apart from
+//! the subjects of platform identities.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+
+/// Prefix of every user handle the enclave issues. A platform identity's
+/// subject is URL-safe base64 and never contains ':', so a handle in this
+/// namespace can never equal one.
+pub const RUNTIME_HANDLE_PREFIX: &str = "fido2:";
+
+/// Whether `handle` was issued by an enclave registration.
+pub fn is_runtime_handle(handle: &str) -> bool {
+    handle.len() > RUNTIME_HANDLE_PREFIX.len() && handle.starts_with(RUNTIME_HANDLE_PREFIX)
+}
+
+/// A fresh user handle: the prefix and 16 random bytes, URL-safe base64.
+pub fn new_runtime_handle() -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| "RNG failure".to_string())?;
+    Ok(format!("{RUNTIME_HANDLE_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
+}

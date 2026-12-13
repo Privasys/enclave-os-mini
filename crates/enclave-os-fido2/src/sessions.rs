@@ -36,10 +36,14 @@ pub fn init() {
 pub fn issue_token(
     now: u64,
     user_handle: &str,
+    rp_id: &str,
     credential_id: &str,
     browser_session_id: &str,
     app: Option<String>,
 ) -> Result<String, String> {
+    if !crate::handle::is_runtime_handle(user_handle) {
+        return Err("a session is issued only for an enclave-issued user handle".into());
+    }
     let rng = SystemRandom::new();
     let mut bytes = [0u8; SESSION_TOKEN_BYTES];
     rng.fill(&mut bytes).map_err(|_| "RNG failure")?;
@@ -48,6 +52,7 @@ pub fn issue_token(
 
     let entry = SessionTokenEntry {
         user_handle: user_handle.to_string(),
+        rp_id: rp_id.to_string(),
         credential_id: credential_id.to_string(),
         browser_session_id: browser_session_id.to_string(),
         app,
@@ -80,6 +85,11 @@ pub fn validate_token(token: &str, now: u64) -> Result<SessionTokenEntry, String
     if now > entry.expires_at {
         return Err("session token expired".into());
     }
+    if !crate::handle::is_runtime_handle(&entry.user_handle)
+        || entry.rp_id != enclave_os_common::platform_profile::FIDO2_RP_ID
+    {
+        return Err("invalid session token".into());
+    }
 
     Ok(entry.clone())
 }
@@ -109,13 +119,28 @@ mod tests {
     #[test]
     fn a_token_is_accepted_only_by_its_app() {
         init();
-        let a = issue_token(100, "alice", "cred", "sid", Some("app-a".into())).unwrap();
+        let a = issue_token(100, "fido2:alice", enclave_os_common::platform_profile::FIDO2_RP_ID, "cred", "sid", Some("app-a".into())).unwrap();
         assert!(validate_token_for_app(&a, 101, "app-a").is_ok());
         assert!(validate_token_for_app(&a, 101, "app-b").is_err());
 
         // A ceremony that named no app yields a token no app accepts.
-        let none = issue_token(100, "alice", "cred", "sid", None).unwrap();
+        let none = issue_token(100, "fido2:alice", enclave_os_common::platform_profile::FIDO2_RP_ID, "cred", "sid", None).unwrap();
         assert!(validate_token_for_app(&none, 101, "app-a").is_err());
         assert!(validate_token_for_app(&none, 101, "").is_err());
+    }
+
+    #[test]
+    fn a_token_from_another_relying_party_is_refused() {
+        init();
+        let t = issue_token(100, "fido2:alice", "other.example", "cred", "sid", Some("app".into())).unwrap();
+        assert!(validate_token_for_app(&t, 101, "app").is_err());
+    }
+
+    #[test]
+    fn no_session_for_a_handle_outside_the_namespace() {
+        init();
+        // A platform subject (URL-safe base64, no ':') is refused.
+        assert!(issue_token(100, "r2C7Km0L2j0TbNuIPWd2JaxsayWawjP7jvRtMlBzVPw", enclave_os_common::platform_profile::FIDO2_RP_ID, "cred", "sid", Some("app".into())).is_err());
+        assert!(issue_token(100, "fido2:", enclave_os_common::platform_profile::FIDO2_RP_ID, "cred", "sid", Some("app".into())).is_err());
     }
 }

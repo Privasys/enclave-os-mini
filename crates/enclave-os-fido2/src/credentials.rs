@@ -25,6 +25,7 @@ fn user_index_key(rp_id: &str, user_handle: &str) -> Vec<u8> {
 }
 
 const AAGUID_ALLOW_KEY: &[u8] = b"fido2:aaguid_allow";
+const RP_ID_PIN_KEY: &[u8] = b"fido2:rp_id";
 
 // ---------------------------------------------------------------------------
 //  Credential CRUD
@@ -108,6 +109,26 @@ pub fn update_credential(
     store.put(&key, &json)
 }
 
+/// Remove a credential and its entry in the user index.
+pub fn remove_credential(credential_id_b64: &str, rp_id: &str, user_handle: &str) -> Result<(), String> {
+    let kv = kv_store().ok_or("kv store not initialised")?;
+    let mut store = kv.lock().map_err(|_| "kv store lock poisoned")?;
+    store.delete(&cred_key(credential_id_b64))?;
+    let key = user_index_key(rp_id, user_handle);
+    if let Some(bytes) = store.get(&key)? {
+        let mut ids: Vec<String> =
+            serde_json::from_slice(&bytes).map_err(|e| format!("deserialise index: {e}"))?;
+        ids.retain(|id| id != credential_id_b64);
+        if ids.is_empty() {
+            store.delete(&key)?;
+        } else {
+            let json = serde_json::to_vec(&ids).map_err(|e| format!("serialise index: {e}"))?;
+            store.put(&key, &json)?;
+        }
+    }
+    Ok(())
+}
+
 /// List all credential IDs for a given RP ID and user handle.
 pub fn list_credentials(rp_id: &str, user_handle: &str) -> Result<Vec<String>, String> {
     let kv = kv_store().ok_or("kv store not initialised")?;
@@ -144,30 +165,31 @@ pub const PRIVASYS_WALLET_AAGUID: [u8; 16] = [
 /// Privasys Wallet AAGUID as a hex string.
 pub const PRIVASYS_WALLET_AAGUID_HEX: &str = "f47ac10b58cc4372a5670e02b2c3d479";
 
-/// Initialise the AAGUID allowlist if none is stored.
-///
-/// Called during `Fido2Module::new()`. If the KV store has no allowlist,
-/// sets the default to Privasys Wallet only. If an explicit list is
-/// provided, it overrides whatever is stored.
-pub fn init_aaguid_allowlist(explicit: Option<&[String]>) -> Result<(), String> {
+/// Install the build's AAGUID allowlist. A list stored by an earlier build
+/// (which let the host choose it) is replaced. Returns whether one was.
+pub fn init_aaguid_allowlist(compiled: &[String]) -> Result<bool, String> {
     let kv = kv_store().ok_or("kv store not initialised")?;
     let store = kv.lock().map_err(|_| "kv store lock poisoned")?;
+    let json = serde_json::to_vec(compiled).map_err(|e| format!("serialise aaguid list: {e}"))?;
+    let replaced = match store.get(AAGUID_ALLOW_KEY)? {
+        Some(old) => old != json,
+        None => false,
+    };
+    store.put(AAGUID_ALLOW_KEY, &json)?;
+    Ok(replaced)
+}
 
-    if let Some(list) = explicit {
-        let json =
-            serde_json::to_vec(list).map_err(|e| format!("serialise aaguid list: {e}"))?;
-        return store.put(AAGUID_ALLOW_KEY, &json);
+/// Pin the relying party credentials are stored under. The first start
+/// records it; a later start under another one is refused, so stored users
+/// are never silently left behind and re-registered under a new identity.
+pub fn pin_rp_id(rp_id: &str) -> Result<(), String> {
+    let kv = kv_store().ok_or("kv store not initialised")?;
+    let store = kv.lock().map_err(|_| "kv store lock poisoned")?;
+    match store.get(RP_ID_PIN_KEY)? {
+        Some(stored) if stored == rp_id.as_bytes() => Ok(()),
+        Some(_) => Err("the stored FIDO2 credentials belong to another relying party".into()),
+        None => store.put(RP_ID_PIN_KEY, rp_id.as_bytes()),
     }
-
-    // Only set default if nothing is stored yet
-    if store.get(AAGUID_ALLOW_KEY)?.is_none() {
-        let default = vec![PRIVASYS_WALLET_AAGUID_HEX.to_string()];
-        let json =
-            serde_json::to_vec(&default).map_err(|e| format!("serialise aaguid list: {e}"))?;
-        store.put(AAGUID_ALLOW_KEY, &json)?;
-    }
-
-    Ok(())
 }
 
 /// Check whether an AAGUID (16 bytes) is in the allowlist.
@@ -182,10 +204,6 @@ pub fn is_aaguid_allowed(aaguid: &[u8; 16]) -> Result<bool, String> {
         Some(bytes) => {
             let allowed: Vec<String> = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("deserialise aaguid list: {e}"))?;
-            // Wildcard: ["*"] accepts all (for development/testing only)
-            if allowed.iter().any(|a| a == "*") {
-                return Ok(true);
-            }
             let hex = hex_encode(aaguid);
             Ok(allowed.iter().any(|a| a.eq_ignore_ascii_case(&hex)))
         }

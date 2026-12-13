@@ -39,13 +39,16 @@
 
 pub mod challenge;
 pub mod credentials;
+pub mod handle;
 pub mod sessions;
 pub mod types;
 pub mod webauthn;
 
+pub use handle::{is_runtime_handle, new_runtime_handle, RUNTIME_HANDLE_PREFIX};
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use enclave_os_common::modules::{EnclaveModule, RequestContext};
+use enclave_os_common::modules::{ConfigLeaf, EnclaveModule, RequestContext};
 use enclave_os_common::protocol::{Request, Response};
 
 use crate::challenge::Ceremony;
@@ -64,29 +67,32 @@ pub struct Fido2Module {
 }
 
 impl Fido2Module {
-    /// Construct the FIDO2 module.
-    ///
-    /// `rp_id` is the relying party identifier (e.g. `"myapp.apps.privasys.org"`).
-    /// `rp_name` is a human-readable name (e.g. `"My Application"`).
-    /// `aaguid_allowlist` overrides the default (Privasys Wallet only).
-    /// Pass `None` for the secure default, or `Some(&["*"])` for open mode.
-    pub fn new(rp_id: String, rp_name: String, aaguid_allowlist: Option<&[String]>) -> Self {
+    /// Construct the FIDO2 module with this build's relying party and
+    /// AAGUID allowlist (`platform_profile`). Refused when the stored
+    /// credentials belong to another relying party.
+    pub fn new(rp_id: String, rp_name: String, aaguid_allowlist: &[String]) -> Result<Self, String> {
         challenge::init();
         sessions::init();
-        if let Err(e) = credentials::init_aaguid_allowlist(aaguid_allowlist) {
-            // Log but don't fail — the module is usable, registration will
-            // reject all AAGUIDs if the allowlist couldn't be initialised.
-            #[cfg(feature = "sgx")]
-            enclave_os_common::enclave_log_error!("FIDO2: init AAGUID allowlist failed: {e}");
-            let _ = e;
+        credentials::pin_rp_id(&rp_id)?;
+        match credentials::init_aaguid_allowlist(aaguid_allowlist) {
+            Ok(true) => {
+                #[cfg(feature = "sgx")]
+                enclave_os_common::enclave_log_info!("FIDO2: replaced a stored AAGUID allowlist with the build's");
+            }
+            Ok(false) => {}
+            Err(e) => return Err(format!("FIDO2: install the AAGUID allowlist: {e}")),
         }
-        Self { rp_id, rp_name }
+        Ok(Self { rp_id, rp_name })
     }
 }
 
 impl EnclaveModule for Fido2Module {
     fn name(&self) -> &str {
         "fido2"
+    }
+
+    fn config_leaves(&self) -> Vec<ConfigLeaf> {
+        vec![ConfigLeaf { name: "fido2.rp_id".into(), data: Some(self.rp_id.clone().into_bytes()) }]
     }
 
     fn handle(&self, req: &Request, ctx: &RequestContext) -> Option<Response> {
@@ -171,21 +177,26 @@ impl Fido2Module {
             Err(e) => return Fido2Response::Error { error: e },
         };
 
+        // Only a signed-in user may add a credential to a handle, and only
+        // to its own. Every other registration creates a new user whose
+        // handle the enclave generates in its own namespace, so no caller
+        // can choose a handle that names someone else.
+        let extends_user = match ctx.fido2_user.as_deref() {
+            Some(signed_in) if signed_in == user_handle && is_runtime_handle(signed_in) => true,
+            Some(_) | None => false,
+        };
+        let generated;
+        let user_handle: &str = if extends_user {
+            user_handle
+        } else {
+            generated = match new_runtime_handle() {
+                Ok(h) => h,
+                Err(e) => return Fido2Response::Error { error: e },
+            };
+            &generated
+        };
         if let Err(e) = validate_user_handle(user_handle) {
             return Fido2Response::Error { error: e };
-        }
-
-        // A handle that already has credentials belongs to someone: only
-        // that user, signed in with a session token, may add another.
-        let existing = match credentials::list_credentials(&self.rp_id, user_handle) {
-            Ok(ids) => !ids.is_empty(),
-            Err(e) => return Fido2Response::Error { error: e },
-        };
-        let extends_user = ctx.fido2_user.as_deref() == Some(user_handle);
-        if existing && !extends_user {
-            return Fido2Response::Error {
-                error: "user handle already registered; sign in to add a credential".into(),
-            };
         }
 
         let challenge = match challenge::create_challenge(
@@ -257,6 +268,9 @@ impl Fido2Module {
         let extends_user = consumed.extends_user;
         let user_handle = consumed.user_handle.unwrap_or_default();
         let user_name = consumed.user_name.unwrap_or_default();
+        if !is_runtime_handle(&user_handle) {
+            return Fido2Response::Error { error: "registration has no enclave-issued user handle".into() };
+        }
 
         // 2. Parse and verify clientDataJSON
         let (_client_data, _client_data_raw) = match webauthn::parse_client_data(
@@ -356,7 +370,7 @@ impl Fido2Module {
         // 12. Issue session token for browser (if session_id was provided at begin)
         let session_token = match session_id {
             Some(ref sid) => {
-                match sessions::issue_token(now, &user_handle, credential_id_b64, sid, app) {
+                match sessions::issue_token(now, &user_handle, &self.rp_id, credential_id_b64, sid, app) {
                     Ok(token) => Some(token),
                     Err(e) => return Fido2Response::Error { error: e },
                 }
@@ -462,6 +476,14 @@ impl Fido2Module {
             Ok(None) => return Fido2Response::Error { error: "unknown credential".into() },
             Err(e) => return Fido2Response::Error { error: e },
         };
+        // A credential registered before handles were enclave-issued may
+        // carry a handle its registrant chose, possibly someone else's
+        // identity. It is never used: it is removed on first sight.
+        if !is_runtime_handle(&record.user_handle) {
+            let _ = credentials::remove_credential(credential_id_b64, &record.rp_id, &record.user_handle);
+            enclave_os_common::enclave_log_info!("fido2: removed one credential whose handle predates enclave-issued handles");
+            return Fido2Response::Error { error: "unknown credential".into() };
+        }
 
         // 4. Decode authenticator data
         let auth_data_bytes = match URL_SAFE_NO_PAD.decode(authenticator_data_b64) {
@@ -536,7 +558,7 @@ impl Fido2Module {
         // 10. Issue session token for browser
         let session_token = match session_id {
             Some(ref sid) => {
-                match sessions::issue_token(now, &record.user_handle, credential_id_b64, sid, app) {
+                match sessions::issue_token(now, &record.user_handle, &self.rp_id, credential_id_b64, sid, app) {
                     Ok(token) => Some(token),
                     Err(e) => return Fido2Response::Error { error: e },
                 }

@@ -59,6 +59,11 @@ jobs:
       - name: Test the vault's narrowed carry
         run: cargo test --manifest-path tests/vault-narrow-unit/Cargo.toml
 
+      # The FIDO2 module builds only for SGX; its user handles (handle.rs)
+      # and session tokens (sessions.rs) compile on the host here.
+      - name: Test the FIDO2 user handles and sessions
+        run: cargo test --manifest-path tests/fido2-handle-unit/Cargo.toml
+
       # Enclave code reads the time only through the trusted-time choke
       # point. clippy.toml bans SystemTime::now, but the enclave crates
       # only build in the SGX container, so check the source here too.

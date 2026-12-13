@@ -930,26 +930,40 @@ pub extern "C" fn ecall_run(config_json: *const u8, config_len: u64) -> i32 {
     // review 2026-12-01).
     #[cfg(feature = "fido2")]
     {
-        let rp_id = config
-            .extra
-            .get("fido2_rp_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("privasys.org")
-            .to_string();
-        let rp_name = config
-            .extra
-            .get("fido2_rp_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Privasys")
-            .to_string();
-        // Optional explicit AAGUID allowlist from config.
-        // Default: Privasys Wallet only. Use ["*"] for open mode.
-        let aaguid_allowlist: Option<Vec<String>> = config
-            .extra
-            .get("fido2_aaguid_allowlist")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
-        let aaguid_ref = aaguid_allowlist.as_deref();
-        let fido2 = enclave_os_fido2::Fido2Module::new(rp_id, rp_name, aaguid_ref);
+        // The relying party and the AAGUID allowlist are this build's
+        // (platform_profile), so they are part of the measurement. A host
+        // may name them only to cross-check: a different value is refused.
+        use enclave_os_common::platform_profile as profile;
+        let rp_id = profile::FIDO2_RP_ID.to_string();
+        let rp_name = profile::FIDO2_RP_NAME.to_string();
+        let aaguids: Vec<String> = profile::fido2_aaguids().iter().map(|a| a.to_string()).collect();
+        let host_str = |key: &str| config.extra.get(key).map(|v| v.as_str().map(str::to_string));
+        for (key, want) in [("fido2_rp_id", &rp_id), ("fido2_rp_name", &rp_name)] {
+            if let Some(given) = host_str(key) {
+                if given.as_deref() != Some(want.as_str()) {
+                    enclave_log_error!("{} differs from this build's; refusing to start", key);
+                    return -37;
+                }
+            }
+        }
+        if let Some(v) = config.extra.get("fido2_aaguid_allowlist") {
+            let given: Option<Vec<String>> = serde_json::from_value(v.clone()).ok();
+            let mut given: Vec<String> = given.unwrap_or_default().iter().map(|a| a.to_ascii_lowercase()).collect();
+            let mut want = aaguids.clone();
+            given.sort();
+            want.sort();
+            if given != want {
+                enclave_log_error!("fido2_aaguid_allowlist differs from this build's; refusing to start");
+                return -37;
+            }
+        }
+        let fido2 = match enclave_os_fido2::Fido2Module::new(rp_id, rp_name, &aaguids) {
+            Ok(m) => m,
+            Err(e) => {
+                enclave_log_error!("Fido2Module init failed: {}", e);
+                return -37;
+            }
+        };
         crate::modules::register_module(Box::new(fido2));
         _module_count += 1;
     }
