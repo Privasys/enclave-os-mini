@@ -148,7 +148,7 @@ pub(crate) fn handle_retire_tee(
     };
     let op_binding = crate::policy::OpBinding {
         policy_version: record.policy_version,
-        v2: Some(crate::policy::OpBindingV2::from_request("retire-tee", Ok(digest), binding)),
+        v2: Some(crate::policy::OpBindingV2::from_request("retire_tee", Ok(digest), binding)),
     };
     if let Err(e) = evaluate_op(&record.policy, Operation::PromoteProfile, handle, ctx, Some(&op_binding)) {
         let _ = audit_denial(ctx, &mut record, "RetireTee", &caller, AuditDecision::Denied, &e);

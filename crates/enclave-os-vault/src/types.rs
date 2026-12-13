@@ -279,7 +279,7 @@ pub enum VaultRequest {
     },
 
     /// Remove one of the key's enclaves (an older release), on the same rule
-    /// as a promote: the owner's step-up, bound (binding v2 op "retire-tee")
+    /// as a promote: the owner's step-up, bound (binding v2 op "retire_tee")
     /// to the retired profile's digest. Anchors and F5 keys only; the last
     /// enclave is never retired.
     RetireTee {
