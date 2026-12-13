@@ -241,6 +241,7 @@ impl EnclaveModule for VaultModule {
                 pending_id,
                 binding,
             } => handle_promote_pending(&handle, pending_id, binding, ctx),
+            VaultRequest::DiscardCarry { handle } => anchor::handle_discard_carry(&handle, ctx),
             VaultRequest::FreezeForCarry { handle, policy_version, seconds } => {
                 anchor::handle_freeze_for_carry(&handle, policy_version, seconds, ctx)
             }

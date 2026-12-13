@@ -61,6 +61,29 @@ pub fn start(
     Ok((CarryFreeze { policy_version, until: now.saturating_add(seconds) }, recent))
 }
 
+/// How long after its creation a carried key can still be discarded.
+pub const DISCARD_WINDOW_SECONDS: u64 = 900;
+
+/// Whether a carried create can be discarded by the enclave that made it, after
+/// its source changed during the carry: a carried create, still unused (its
+/// audit holds only the create), at most 15 minutes old, asked by one of the
+/// key's own enclaves.
+pub fn may_discard(carried: bool, audit_next_seq: u64, created_at: u64, now: u64, caller_is_tee: bool) -> Result<(), String> {
+    if !carried {
+        return Err("only a carried key can be discarded".into());
+    }
+    if !caller_is_tee {
+        return Err("only one of the key's enclaves discards a carry".into());
+    }
+    if audit_next_seq > 1 {
+        return Err("the key has been used since it was carried; it is not discarded".into());
+    }
+    if now > created_at.saturating_add(DISCARD_WINDOW_SECONDS) {
+        return Err(format!("a carry is discarded within {DISCARD_WINDOW_SECONDS} seconds of its creation"));
+    }
+    Ok(())
+}
+
 /// The refusal for a widening change while a freeze holds.
 pub const FROZEN: &str = "key is being moved; retry after the move";
 
@@ -84,6 +107,15 @@ mod tests {
         assert!(start(None, 5, &[], 1000, 5, 601).is_err());
         let (f, _) = start(None, 5, &[], 1000, 5, 600).unwrap();
         assert!(start(Some(f), 5, &[1000], 1100, 5, 60).is_err());
+    }
+
+    #[test]
+    fn only_a_fresh_unused_carry_is_discarded_by_its_enclave() {
+        may_discard(true, 1, 1000, 1900, true).unwrap();
+        assert!(may_discard(false, 1, 1000, 1100, true).is_err(), "not a carry");
+        assert!(may_discard(true, 1, 1000, 1100, false).is_err(), "not an enclave of the key");
+        assert!(may_discard(true, 2, 1000, 1100, true).is_err(), "used since");
+        assert!(may_discard(true, 1, 1000, 1901, true).is_err(), "past the window");
     }
 
     #[test]

@@ -207,3 +207,25 @@ pub(crate) fn handle_freeze_for_carry(handle: &str, policy_version: u32, seconds
         }
     }
 }
+
+/// Discard a carried key that is still unused, for its own enclave, when the
+/// source changed during the carry.
+pub(crate) fn handle_discard_carry(handle: &str, ctx: &RequestContext) -> VaultResponse {
+    let Some(now) = now_secs() else {
+        return VaultResponse::Error(NO_TRUSTED_TIME.into());
+    };
+    let mut record = match load_for(handle, ctx) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let caller = caller_str(ctx);
+    let is_tee = matches!(resolve_caller(&record.policy, ctx), Some((_, CallerRole::Tee)));
+    if let Err(e) = crate::carry_freeze::may_discard(record.carried_from.is_some(), record.audit_next_seq, record.created_at, now, is_tee) {
+        let _ = audit_denial(ctx, &mut record, "DiscardCarry", &caller, AuditDecision::Denied, &e);
+        return VaultResponse::Error(e);
+    }
+    match remove_record(&mut record, "DiscardCarry", &caller, "source changed during the carry", "discard", "", ctx) {
+        Ok(()) => VaultResponse::KeyDeleted,
+        Err(e) => e,
+    }
+}

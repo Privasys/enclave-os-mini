@@ -299,6 +299,12 @@ pub enum VaultRequest {
         seconds: u64,
     },
 
+    /// Remove a key this enclave just carried, unused, because its source
+    /// changed during the carry (carry_freeze.rs `may_discard`). Leaves a
+    /// "discard" tombstone, so the handle is never created again; the carry
+    /// is redone to the next generation.
+    DiscardCarry { handle: String },
+
     /// Drop a pending profile without promoting it.
     RevokePendingProfile { handle: String, pending_id: u32 },
 
