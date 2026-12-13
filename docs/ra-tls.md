@@ -352,6 +352,7 @@ Every Privasys extension is non-critical. The extension value (the content of `e
 | `1.3.6.1.4.1.65230.2.3` | Attestation Servers Hash | 32-byte SHA-256 of the sorted, newline-joined attestation server URL list | Core, on the enclave-wide leaf, when servers are configured |
 | `1.3.6.1.4.1.65230.2.4` | Combined Workloads Hash | 32-byte SHA-256 over every app's name and code hash, sorted by name | WASM module, on the enclave-wide leaf, when at least one app is known |
 | `1.3.6.1.4.1.65230.2.5` | Identity Provider Hash | 32-byte SHA-256 of the issuer, one newline (0x0A) and the audience the enclave verifies bearers with, UTF-8, no trailing newline: for example SHA-256("https://privasys.id\nprivasys-platform") | Core, on the enclave-wide leaf, when an identity provider is configured |
+| `1.3.6.1.4.1.65230.2.10` | FIDO2 Relying Party Hash | 32-byte SHA-256 of the UTF-8 relying-party id the build uses for FIDO2 (compiled into the build; `privasys.org` in Privasys builds) | Core, on the enclave-wide leaf, when the build has the FIDO2 module |
 
 ### Arc 3, platform keys and state
 
