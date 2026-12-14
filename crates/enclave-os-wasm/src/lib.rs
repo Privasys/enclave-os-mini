@@ -315,6 +315,47 @@ impl WasmModule {
         hostname.is_some()
     }
 
+    /// Delete an app with its data on this enclave: unload it (if loaded),
+    /// remove its sealed metadata and bytes, every entry of its `app:<name>`
+    /// table and every wrapped-key blob under its app id. When this enclave
+    /// holds the app, its sealed metadata must name `app_id_hex`, or nothing
+    /// is deleted. An app this enclave does not know is still cleared of its
+    /// leftovers, so a retry after a partial failure is safe.
+    pub fn delete_app(&self, name: &str, app_id_hex: &str) -> WasmManagementResult {
+        let err = |message: String| WasmManagementResult::Error { message };
+        let app_id = match parse_app_id_hex(app_id_hex) {
+            Some(id) => id,
+            None => return err(String::from("app_id must be 32 lower-case hex digits")),
+        };
+        if name.is_empty() || name.contains('/') {
+            return err(String::from("invalid app name"));
+        }
+        let held = match self.registry.lock() {
+            Ok(r) => r.get_known(name).map(|m| m.app_id),
+            Err(_) => return err(String::from("registry lock poisoned")),
+        };
+        if let Some(held_id) = held {
+            if held_id != Some(app_id) {
+                return err(format!(
+                    "{name} on this enclave is another app id (or predates app ids): nothing deleted"
+                ));
+            }
+        }
+        if let Ok(mut m) = self.metrics.lock() {
+            m.remove_app(name);
+        }
+        let _ = self.unload_app(name);
+        self.remove_app_from_kv(name);
+        match registry::delete_app_storage(name, &app_id) {
+            Ok((table_entries, key_blobs)) => WasmManagementResult::Deleted {
+                name: name.to_string(),
+                table_entries,
+                key_blobs,
+            },
+            Err(e) => err(e),
+        }
+    }
+
     /// List all known apps with metadata.
     ///
     /// Includes both compiled (loaded) and evicted apps. The `loaded`
@@ -1682,6 +1723,7 @@ impl EnclaveModule for WasmModule {
         // refuse every sponsored call on the enclave.
         let needs_manager = envelope.wasm_load.is_some()
             || envelope.wasm_unload.is_some()
+            || envelope.wasm_delete.is_some()
             || envelope.wasm_freeze.is_some()
             || envelope.wasm_funded_rps.is_some()
             || envelope.wasm_rotate_key.is_some()
@@ -1892,6 +1934,12 @@ impl EnclaveModule for WasmModule {
             } else {
                 WasmManagementResult::NotFound { name: unload.name }
             };
+            return Some(Response::Data(serialize_or_error(&mgmt_result)));
+        }
+
+        // 3a. wasm_delete — remove an app with its data
+        if let Some(del) = envelope.wasm_delete {
+            let mgmt_result = self.delete_app(&del.name, &del.app_id);
             return Some(Response::Data(serialize_or_error(&mgmt_result)));
         }
 
@@ -2674,6 +2722,20 @@ fn random_call_id() -> String {
         let _ = write!(s, "{:02x}", byte);
     }
     s
+}
+
+/// A platform app id as 32 lower-case hex digits, or `None`.
+fn parse_app_id_hex(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
+        let hi = (chunk[0] as char).to_digit(16)?;
+        let lo = (chunk[1] as char).to_digit(16)?;
+        out[i] = (hi * 16 + lo) as u8;
+    }
+    Some(out)
 }
 
 /// Build a [`SealedKvStore`] scoped to an app's `app:<name>` table.
