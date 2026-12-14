@@ -69,8 +69,8 @@ pub struct WasmEnvelope {
     pub wasm_unload: Option<WasmUnload>,
 
     /// Delete a WASM app with its data on this enclave: unload it, and remove
-    /// its sealed metadata and bytes, every entry of its `app:<name>` table
-    /// and its wrapped-key blobs. Requires the **manager** role.
+    /// its sealed metadata and bytes, every entry of its `app:<name>` and
+    /// `rt:<name>` tables and its wrapped-key blobs. Requires the **manager** role.
     #[serde(default)]
     pub wasm_delete: Option<WasmDelete>,
 
@@ -650,7 +650,7 @@ pub enum WasmManagementResult {
     Deleted {
         /// Name of the deleted app.
         name: String,
-        /// Entries removed from its `app:<name>` table.
+        /// Entries removed from its `app:<name>` and `rt:<name>` tables.
         table_entries: u64,
         /// Wrapped-key blobs removed.
         key_blobs: u64,
