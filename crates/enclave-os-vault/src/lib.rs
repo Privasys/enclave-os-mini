@@ -1015,6 +1015,82 @@ mod tombstone_tests {
         assert_eq!(check_name_rule("vaults/v/k/new-2", false).unwrap(), NameRule::ReCreated);
     }
 
+    /// A binding v2 token minted for an op outside the vault's set (here
+    /// `av_genesis`, which privasys.id mints for an attribute verifier group,
+    /// never for a vault) binds no vault operation, even when every other
+    /// field matches this vault, this key and this target. The same token with
+    /// the vault's own op is accepted, so only the op name refuses it.
+    #[test]
+    fn a_binding_minted_for_another_op_binds_no_vault_operation() {
+        use crate::policy::{evaluate_op, OpBinding, OpBindingV2};
+        init();
+        let h = "users/alice/t-av-genesis";
+        let requires = serde_json::json!([{"OidcStepUp": {
+            "required_amr": ["webauthn"], "operation_bound": true, "fresh_for_seconds": 300, "binding": 2
+        }}]);
+        let policy = normalise_policy(alice_policy(serde_json::json!([
+            {"ops": ["PromoteProfile", "UpdatePolicy", "DeleteKey", "ExportKey"], "principals": ["Owner"], "requires": requires}
+        ])));
+        let (_, me, _) = v2::own_identity().unwrap();
+        let target = "0".repeat(64);
+        let token_on = |members: &[String], op: &str, handle: &str, target: &str, nonce: &str| {
+            let exp = NOW + 300;
+            let text = v2::binding_v2_text(members, op, handle, target, 0, "oidc:0:alice", "-", nonce, exp);
+            let mut c = ctx("alice");
+            let claims = c.oidc_claims.as_mut().unwrap();
+            claims.amr = vec!["webauthn".into()];
+            claims.iat = NOW;
+            claims.exp = exp;
+            claims.nonce = Some(nonce.into());
+            claims.vault_op = Some(v2::vault_op_v2(&text));
+            c
+        };
+        let token = |members: &[String], op: &str, handle: &str, nonce: &str| {
+            token_on(members, op, handle, &target, nonce)
+        };
+        let binding = |op: &'static str| OpBinding {
+            policy_version: 0,
+            v2: Some(OpBindingV2::from_request(
+                op,
+                Ok(target.clone()),
+                Some(crate::types::BindingV2Request {
+                    members: vec![me.clone()],
+                    replaced_pd: None,
+                    approvals: Vec::new(),
+                    enrolments: Vec::new(),
+                }),
+            )),
+        };
+        let vault_ops: [(Operation, &'static str); 6] = [
+            (Operation::PromoteProfile, "promote"),
+            (Operation::PromoteProfile, "retire_tee"),
+            (Operation::ExportKey, "export"),
+            (Operation::DeleteKey, "delete"),
+            (Operation::DeleteKey, "delete_after"),
+            (Operation::UpdatePolicy, "update_policy_from"),
+        ];
+        for (i, (op, name)) in vault_ops.iter().enumerate() {
+            // Worst case: this vault's member id, this key's handle, this target.
+            let c = token(&[me.clone()], "av_genesis", h, &format!("n-avg-{i}"));
+            let e = evaluate_op(&policy, *op, h, &c, Some(&binding(name))).unwrap_err();
+            assert!(e.contains("does not bind"), "{name}: {e}");
+            // As privasys.id mints it: the AV group's members and app id.
+            let av = token(&["a".repeat(64), "b".repeat(64)], "av_genesis", "0123456789abcdef0123456789abcdef", &format!("n-avr-{i}"));
+            assert!(evaluate_op(&policy, *op, h, &av, Some(&binding(name))).is_err(), "{name}");
+            // The control: the vault's own op with the same fields is accepted.
+            let ok = token(&[me.clone()], name, h, &format!("n-own-{i}"));
+            evaluate_op(&policy, *op, h, &ok, Some(&binding(name))).unwrap();
+        }
+        // A create approval of this exact policy: refused for av_genesis,
+        // accepted for create.
+        let pd = v2::stored_policy_digest(&policy).unwrap();
+        let c = token_on(&[me.clone()], "av_genesis", h, &pd, "n-avg-create");
+        let e = crate::policy::require_owner_create(&policy, h, Some(vec![me.clone()]), &c).unwrap_err();
+        assert!(e.contains("does not bind") || e.contains("create approval"), "{e}");
+        let ok = token_on(&[me.clone()], "create", h, &pd, "n-own-create");
+        crate::policy::require_owner_create(&policy, h, Some(vec![me.clone()]), &ok).unwrap();
+    }
+
     #[test]
     fn a_re_created_name_needs_the_owners_bound_create_approval() {
         init();
