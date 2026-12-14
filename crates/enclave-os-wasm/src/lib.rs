@@ -317,7 +317,7 @@ impl WasmModule {
 
     /// Delete an app with its data on this enclave: unload it (if loaded),
     /// remove its sealed metadata and bytes, every entry of its `app:<name>`
-    /// table and every wrapped-key blob under its app id. When this enclave
+    /// and `rt:<name>` tables and every wrapped-key blob under its app id. When this enclave
     /// holds the app, its sealed metadata must name `app_id_hex`, or nothing
     /// is deleted. An app this enclave does not know is still cleared of its
     /// leftovers, so a retry after a partial failure is safe.

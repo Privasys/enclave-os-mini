@@ -351,16 +351,21 @@ fn delete_range(table: &[u8], start: &[u8], end: &[u8]) -> Result<u64, String> {
 }
 
 /// Delete an app's data on this host: every entry of its `app:<name>` table
-/// and every wrapped-key blob under its app id. Returns (table entries, key
-/// blobs) deleted, and succeeds only when both are empty afterwards. The host
+/// and of the runtime's `rt:<name>` table, and every wrapped-key blob under
+/// its app id. Returns (table entries, key blobs) deleted, and succeeds only
+/// when all three are empty afterwards. The host
 /// could delete all of this itself, so this gives the caller no power over the
 /// data that the host does not already have.
 pub(crate) fn delete_app_storage(app_name: &str, app_id: &[u8; 16]) -> Result<(u64, u64), String> {
     let table = format!("app:{}", app_name);
-    let entries = delete_range(table.as_bytes(), &[], &[])?;
+    let rt = runtime_table(app_name);
+    let entries = delete_range(table.as_bytes(), &[], &[])? + delete_range(rt.as_bytes(), &[], &[])?;
     let (start, end) = app_id_wrap_range(app_id);
     let blobs = delete_range(VAULTWRAP_TABLE, &start, &end)?;
-    if app_kv_has_data(app_name)? || app_id_has_key_blob(app_id)? {
+    let rt_left = !enclave_os_common::ocall::kv_store_scan(rt.as_bytes(), &[], &[], 1)
+        .map_err(|e| format!("delete: host kv scan of {rt}: {e}"))?
+        .is_empty();
+    if app_kv_has_data(app_name)? || rt_left || app_id_has_key_blob(app_id)? {
         return Err(format!("delete: data of {app_name} is still on the host"));
     }
     Ok((entries, blobs))
