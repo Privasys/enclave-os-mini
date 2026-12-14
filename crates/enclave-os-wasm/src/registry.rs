@@ -262,8 +262,16 @@ fn resolve_vault_backed_key(
                 vaultkey::confirm_own_creator(&cfg, &vb.handle, code_hash, app_id_slice)?;
             }
             // A key that already existed with no blob here, while the app's
-            // KV holds data: a new DEK would orphan that data, so refuse.
-            may_generate_dek(origin, app_kv_has_data(app_name)?, &vb.handle)?;
+            // KV holds data: a new DEK would orphan that data, so refuse. Data
+            // counts only if it can be this app's: with no wrapped key under
+            // this app id on this host, no DEK of this app ever wrote it (it
+            // is a leftover of another app that had the same name).
+            let own_data = app_kv_has_data(app_name)?
+                && match app_id {
+                    Some(id) => app_id_has_key_blob(&id)?,
+                    None => true,
+                };
+            may_generate_dek(origin, own_data, &vb.handle)?;
             let key = match byok {
                 Some(k) => k,
                 None => {
@@ -293,6 +301,69 @@ fn app_kv_has_data(app_name: &str) -> Result<bool, String> {
     enclave_os_common::ocall::kv_store_scan(table.as_bytes(), &[], &[], 1)
         .map(|entries| !entries.is_empty())
         .map_err(|e| format!("vaultkey: host kv scan of {table}: {e}"))
+}
+
+/// The host-KV key range of an app id's wrapped-key blobs: every handle under
+/// `apps.privasys.org/<app id hex>/` (the `vaultwrap` table is keyed by the
+/// handle, so the range holds every generation of every key of that app).
+fn app_id_wrap_range(app_id: &[u8; 16]) -> (Vec<u8>, Vec<u8>) {
+    let mut id = String::with_capacity(32);
+    for b in app_id {
+        use core::fmt::Write;
+        let _ = write!(id, "{:02x}", b);
+    }
+    // '0' is the byte after '/', so [start, end) is exactly the prefix.
+    (
+        format!("apps.privasys.org/{id}/").into_bytes(),
+        format!("apps.privasys.org/{id}0").into_bytes(),
+    )
+}
+
+/// Whether this host holds any wrapped key of the app id.
+fn app_id_has_key_blob(app_id: &[u8; 16]) -> Result<bool, String> {
+    let (start, end) = app_id_wrap_range(app_id);
+    enclave_os_common::ocall::kv_store_scan(VAULTWRAP_TABLE, &start, &end, 1)
+        .map(|entries| !entries.is_empty())
+        .map_err(|e| format!("vaultkey: host kv scan of vaultwrap: {e}"))
+}
+
+/// Delete every entry of a host-KV range, in pages. Returns how many were
+/// deleted, and fails if the range is not empty afterwards (bounded, so a host
+/// that keeps answering entries cannot hold the call forever).
+fn delete_range(table: &[u8], start: &[u8], end: &[u8]) -> Result<u64, String> {
+    const PAGE: u32 = 256;
+    const MAX_PAGES: u32 = 65_536;
+    let name = String::from_utf8_lossy(table).into_owned();
+    let mut deleted = 0u64;
+    for _ in 0..MAX_PAGES {
+        let page = enclave_os_common::ocall::kv_store_scan(table, start, end, PAGE)
+            .map_err(|e| format!("delete: host kv scan of {name}: {e}"))?;
+        if page.is_empty() {
+            return Ok(deleted);
+        }
+        for (key, _) in page {
+            enclave_os_common::ocall::kv_store_delete(table, &key)
+                .map_err(|e| format!("delete: host kv delete in {name}: {e}"))?;
+            deleted += 1;
+        }
+    }
+    Err(format!("delete: {name} still holds entries after {MAX_PAGES} pages"))
+}
+
+/// Delete an app's data on this host: every entry of its `app:<name>` table
+/// and every wrapped-key blob under its app id. Returns (table entries, key
+/// blobs) deleted, and succeeds only when both are empty afterwards. The host
+/// could delete all of this itself, so this gives the caller no power over the
+/// data that the host does not already have.
+pub(crate) fn delete_app_storage(app_name: &str, app_id: &[u8; 16]) -> Result<(u64, u64), String> {
+    let table = format!("app:{}", app_name);
+    let entries = delete_range(table.as_bytes(), &[], &[])?;
+    let (start, end) = app_id_wrap_range(app_id);
+    let blobs = delete_range(VAULTWRAP_TABLE, &start, &end)?;
+    if app_kv_has_data(app_name)? || app_id_has_key_blob(app_id)? {
+        return Err(format!("delete: data of {app_name} is still on the host"));
+    }
+    Ok((entries, blobs))
 }
 
 /// Rotate a vault-backed app's storage KEK: re-wrap the `encryption_key` (the KV

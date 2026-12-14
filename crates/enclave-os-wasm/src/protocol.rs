@@ -68,6 +68,12 @@ pub struct WasmEnvelope {
     #[serde(default)]
     pub wasm_unload: Option<WasmUnload>,
 
+    /// Delete a WASM app with its data on this enclave: unload it, and remove
+    /// its sealed metadata and bytes, every entry of its `app:<name>` table
+    /// and its wrapped-key blobs. Requires the **manager** role.
+    #[serde(default)]
+    pub wasm_delete: Option<WasmDelete>,
+
     /// List all loaded WASM apps (no payload needed, just `"wasm_list": {}`).
     #[serde(default)]
     pub wasm_list: Option<WasmList>,
@@ -137,6 +143,7 @@ impl WasmEnvelope {
             self.wasm_call.is_some(),
             self.wasm_load.is_some(),
             self.wasm_unload.is_some(),
+            self.wasm_delete.is_some(),
             self.wasm_list.is_some(),
             self.wasm_schema.is_some(),
             self.connect_call.is_some(),
@@ -505,6 +512,26 @@ pub struct WasmUnload {
     pub name: String,
 }
 
+/// Delete a WASM app with its data.
+///
+/// ```json
+/// { "wasm_delete": { "name": "my-app", "app_id": "<32 lower-case hex>" } }
+/// ```
+///
+/// `app_id` is the platform's app id. When this enclave holds the app, its
+/// sealed metadata must name the same id, or nothing is deleted. The wrapped
+/// key blobs deleted are those under `apps.privasys.org/<app_id>/`, never a
+/// handle the request names. An app this enclave does not know answers
+/// `deleted` once its leftovers are gone, so a retry is safe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmDelete {
+    /// App name.
+    pub name: String,
+    /// Platform app id, 32 lower-case hex digits.
+    pub app_id: String,
+}
+
 /// List all loaded WASM apps.
 ///
 /// ```json
@@ -616,6 +643,17 @@ pub enum WasmManagementResult {
     Unloaded {
         /// Name of the removed app.
         name: String,
+    },
+    /// App deleted with its data (`wasm_delete`): nothing of it is left on
+    /// this enclave's host. The counts are what this call removed.
+    #[serde(rename = "deleted")]
+    Deleted {
+        /// Name of the deleted app.
+        name: String,
+        /// Entries removed from its `app:<name>` table.
+        table_entries: u64,
+        /// Wrapped-key blobs removed.
+        key_blobs: u64,
     },
     /// App not found (unload of non-existent app).
     #[serde(rename = "not_found")]
