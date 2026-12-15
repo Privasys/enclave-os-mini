@@ -624,6 +624,9 @@ pub struct ClientCertIdentity {
     pub code_hash: Vec<u8>,
     /// App-id, stamped at OID 3.6 (MR_APP). `None` keeps the MR_ENCLAVE shape.
     pub app_id: Option<Vec<u8>>,
+    /// The app's insights digest (32 bytes), stamped at OID 4.4 when present
+    /// (WASM apps always carry one: the approved block's digest, or off).
+    pub insights: Option<Vec<u8>>,
 }
 
 /// Signs the enclave's RA-TLS **client** certificate for mutual attestation.

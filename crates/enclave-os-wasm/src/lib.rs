@@ -261,6 +261,7 @@ impl WasmModule {
         vault: Option<crate::registry::VaultBacking>,
         dependencies: Option<Vec<u8>>,
         txn_replay: bool,
+        insights: Option<Vec<u8>>,
     ) -> Result<(), String> {
         // Load into the registry (compile + introspect + per-app key)
         let meta = {
@@ -283,6 +284,7 @@ impl WasmModule {
                 vault,
                 dependencies,
                 txn_replay,
+                insights,
             )?
         };
 
@@ -1850,6 +1852,22 @@ impl EnclaveModule for WasmModule {
                 }
             };
 
+            // The insights section, as the builder extracted it (raw bytes).
+            let insights = match load.insights.as_deref().filter(|s| !s.is_empty()) {
+                None => None,
+                Some(b) => {
+                    use base64::Engine;
+                    match base64::engine::general_purpose::STANDARD.decode(b) {
+                        Ok(raw) => Some(raw),
+                        Err(e) => {
+                            return Some(Response::Data(serialize_or_error(&WasmManagementResult::Error {
+                                message: format!("insights: invalid base64: {e}"),
+                            })));
+                        }
+                    }
+                }
+            };
+
             let mgmt_result = match self.load_app(
                 &load.name,
                 &hostname,
@@ -1865,6 +1883,7 @@ impl EnclaveModule for WasmModule {
                 vault,
                 dependencies,
                 load.txn_replay,
+                insights,
             ) {
                 Ok(()) => {
                     // Return the loaded app's info
@@ -2316,6 +2335,16 @@ fn build_app_identity(meta: &AppMeta) -> AppIdentity {
             oid: Some(enclave_os_common::oids::APP_KEY_EXPORTABLE_OID),
         });
     }
+    // The insights digest (OID 4.4), always present: the owner-approved
+    // block's digest, or the off value (also for apps sealed before it).
+    config.push(ConfigEntry {
+        key: format!("wasm.{}.insights", meta.name),
+        value: meta
+            .insights_digest
+            .unwrap_or_else(|| enclave_os_insights::approval::digest_of(None))
+            .to_vec(),
+        oid: Some(enclave_os_common::oids::APP_INSIGHTS_OID),
+    });
     // MR_APP: bind this app's leaf to its platform-assigned app-id (OID 4.1).
     // Omitted (MR_ENCLAVE) when the platform did not supply one.
     if let Some(ref id) = meta.app_id {

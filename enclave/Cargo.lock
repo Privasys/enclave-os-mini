@@ -757,6 +757,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "enclave-os-insights"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "enclave-os-kvstore"
 version = "0.1.0"
 dependencies = [
@@ -811,6 +820,7 @@ dependencies = [
  "enclave-os-direct",
  "enclave-os-egress",
  "enclave-os-fido2",
+ "enclave-os-insights",
  "enclave-os-kvstore",
  "getrandom 0.2.17",
  "p256",

@@ -191,7 +191,7 @@ fn leaf_validity(key: &LeafKey, now: u64) -> Result<(OffsetDateTime, OffsetDateT
 
 /// Mint this enclave's client identity for a mutual leg (a vault, an app-to-app
 /// call): a fresh key, the app's code digest (OID 4.2) and, when present, its
-/// app id (OID 4.1), signed by the CA, valid one hour, no evidence. Evidence for
+/// app id (OID 4.1) and insights digest (OID 4.4), signed by the CA, valid one hour, no evidence. Evidence for
 /// it is minted per connection with [`sgx_quote`] over the report_data the
 /// verifier predicts (`client_report_data`). Returns
 /// `(cert_chain_der, pkcs8_key_der, spki_hash)`.
@@ -199,6 +199,7 @@ pub fn mint_client_identity(
     ca: &CaContext,
     cwasm_code_hash: &[u8],
     app_id: Option<&[u8]>,
+    insights: Option<&[u8]>,
     now: u64,
 ) -> Result<(Vec<Vec<u8>>, Vec<u8>, [u8; 32]), String> {
     let key = new_leaf_key(now)?;
@@ -207,6 +208,11 @@ pub fn mint_client_identity(
     if let Some(id) = app_id {
         if !id.is_empty() {
             oid_extensions.push((enclave_os_common::oids::APP_ID_OID, id.to_vec()));
+        }
+    }
+    if let Some(d) = insights {
+        if d.len() == 32 {
+            oid_extensions.push((enclave_os_common::oids::APP_INSIGHTS_OID, d.to_vec()));
         }
     }
     let nb = OffsetDateTime::from_unix_timestamp(now.saturating_sub(60) as i64)

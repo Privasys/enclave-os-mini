@@ -213,6 +213,7 @@ fn resolve_vault_backed_key(
     code_hash: &[u8; 32],
     app_id: Option<[u8; 16]>,
     byok: Option<[u8; AEAD_KEY_SIZE]>,
+    insights_candidate: [u8; 32],
 ) -> Result<([u8; AEAD_KEY_SIZE], String, crate::vaultkey::VaultConfig, [u8; 32]), String> {
     use crate::kek_material::{may_generate_dek, unwrap_dek, wrap_dek};
     use crate::vaultkey;
@@ -222,10 +223,13 @@ fn resolve_vault_backed_key(
 
     // The selection: the sealed one if we have it, else discovered from the
     // directory (authenticated by a timestamp-bound quote, inside `discover`).
-    let cfg = match &vb.sealed {
+    let mut cfg = match &vb.sealed {
         Some(c) => c.clone(),
         None => vaultkey::discover(&vb.mgmt_url, &vb.environment)?,
     };
+    // Every dial of this load presents the candidate insights digest (OID
+    // 4.4): a profile requiring another value refuses the key.
+    cfg.insights_digest = Some(insights_candidate);
 
     // Reconstruct the KEK; on first boot resolve_or_provision creates the key with
     // the platform-minted grant. A policy denial is the upgrade gate (fail closed),
@@ -748,6 +752,15 @@ pub struct AppMeta {
     /// `None` for other apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_branch: Option<[u8; 32]>,
+    /// The insights digest stamped at OID 4.4: the owner-approved block's
+    /// digest when insights is on, else the off value. `None` only for apps
+    /// sealed before insights, which stamp the off value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights_digest: Option<[u8; 32]>,
+    /// The approved insights section (raw bytes) when insights is on; `None`
+    /// when it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights_section: Option<Vec<u8>>,
     /// Whether the app has completed its initial configuration. Persisted so the
     /// freeze gate is NOT re-armed on a restart whose KV survived (a
     /// same-MRENCLAVE replay, or a vault-backed KV recovered after an
@@ -922,6 +935,7 @@ impl AppRegistry {
         vault: Option<VaultBacking>,
         dependencies: Option<Vec<u8>>,
         txn_replay: bool,
+        insights: Option<Vec<u8>>,
     ) -> Result<AppMeta, String> {
         if self.known.contains_key(name) {
             return Err(format!("app '{}' is already loaded", name));
@@ -931,6 +945,14 @@ impl AppRegistry {
         let hash = digest::digest(&digest::SHA256, wasm_bytes);
         let mut code_hash = [0u8; 32];
         code_hash.copy_from_slice(hash.as_ref());
+
+        // ── Insights section ───────────────────────────────────────
+        // A malformed section refuses the load (what attests is what runs).
+        let insights = insights.filter(|b| !b.is_empty());
+        if let Some(ref raw) = insights {
+            enclave_os_insights::vocab::parse_section(raw)?;
+        }
+        let insights_candidate = enclave_os_insights::approval::digest_of(insights.as_deref());
 
         // ── Deserialize (AOT) ──────────────────────────────────────
         let component = self.engine.deserialize(wasm_bytes)?;
@@ -993,16 +1015,41 @@ impl AppRegistry {
         // enclave upgrade); others keep the BYOK / generated key as before.
         let mut direct_branch = None;
         let mut key_exportable = None;
+        let off_digest = enclave_os_insights::approval::digest_of(None);
+        let mut insights_digest = off_digest;
+        let mut insights_section = None;
         let (app_key, key_source, vault_config) = match &vault {
             Some(vb) => {
-                let (k, src, cfg, branch) =
-                    resolve_vault_backed_key(vb, name, &code_hash, app_id, encryption_key)?;
+                let (k, src, mut cfg, branch) =
+                    resolve_vault_backed_key(vb, name, &code_hash, app_id, encryption_key, insights_candidate)?;
                 // The lasting ACME account: the stored branch, or the one
                 // derived from today's KEK, stored now (the first load).
                 direct_branch = Some(lasting_direct_branch(&k, name, branch)?);
-                key_exportable =
-                    crate::vaultkey::read_key_exportable(&cfg, &vb.handle, &code_hash, app_id.as_ref().map(|a| a.as_slice()))
-                        .ok();
+                // The key's policy, from the vaults' attested answer: who may
+                // export the key, and whether the owner approved this block.
+                match crate::vaultkey::read_key_policy(&cfg, &vb.handle, &code_hash, app_id.as_ref().map(|a| a.as_slice())) {
+                    Ok(read) => {
+                        key_exportable = Some(read.exportable);
+                        match enclave_os_insights::approval::decide(Some(&read.profiles), &code_hash, insights.as_deref())? {
+                            enclave_os_insights::approval::Decision::On(d) => {
+                                insights_digest = d;
+                                insights_section = insights.clone();
+                            }
+                            enclave_os_insights::approval::Decision::Off(why) => {
+                                if insights.is_some() {
+                                    enclave_os_common::enclave_log_info!("insights: {}: off: {}", name, why);
+                                }
+                            }
+                        }
+                    }
+                    // Without the policy the owner's approval cannot be shown:
+                    // a load that brings a block is refused; without one, off.
+                    Err(e) if insights.is_some() => {
+                        return Err(format!("insights: the key policy could not be read to check the block's approval: {e}"));
+                    }
+                    Err(_) => {}
+                }
+                cfg.insights_digest = Some(insights_digest);
                 (k, src, Some(cfg))
             }
             None => match encryption_key {
@@ -1161,6 +1208,8 @@ impl AppRegistry {
             config_complete,
             dependencies,
             txn_replay,
+            insights_digest: Some(insights_digest),
+            insights_section,
         };
         self.known.insert(name.to_string(), meta.clone());
         // Wire the freeze gate: when a config_api function is declared, the app

@@ -81,6 +81,11 @@ pub struct VaultConfig {
     /// whenever enforcement is on.
     #[serde(default)]
     pub acceptable_tcb_statuses: Vec<String>,
+    /// The app's insights digest (OID 4.4), presented on every dial with
+    /// this selection. Set at each fresh load from the owner-approved
+    /// decision; `None` (an older sealed selection) presents the off digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights_digest: Option<[u8; 32]>,
 }
 
 impl VaultConfig {
@@ -128,6 +133,7 @@ impl VaultConfig {
             ca_roots_der,
             oidc_issuer: oidc_issuer.to_string(),
             acceptable_tcb_statuses,
+            insights_digest: None,
         })
     }
 }
@@ -1197,6 +1203,7 @@ pub fn discover(mgmt_url: &str, environment: &str) -> Result<VaultConfig, String
         ca_roots_der,
         oidc_issuer: con.oidc_issuer.clone(),
         acceptable_tcb_statuses: con.acceptable_tcb_statuses.clone(),
+        insights_digest: None,
     })
 }
 
@@ -1423,6 +1430,26 @@ pub fn read_key_exportable(
     code_hash: &[u8],
     app_id: Option<&[u8]>,
 ) -> Result<bool, String> {
+    read_key_policy(cfg, handle, code_hash, app_id).map(|r| r.exportable)
+}
+
+/// The key's policy as the vaults agree on it (see [`read_key_exportable`]):
+/// whether a person may export the key, and the policy's TEE profiles'
+/// required OIDs, for the insights approval.
+pub struct KeyPolicyRead {
+    pub exportable: bool,
+    pub profiles: Vec<enclave_os_insights::approval::Profile>,
+}
+
+/// Read the key's policy once, from every member over the app's attested
+/// connection, with the same agreement and threshold rules as
+/// [`read_key_exportable`].
+pub fn read_key_policy(
+    cfg: &VaultConfig,
+    handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+) -> Result<KeyPolicyRead, String> {
     let app_id_hex = app_id
         .filter(|a| !a.is_empty())
         .map(|a| enclave_os_common::hex::hex_encode(a).to_lowercase())
@@ -1470,7 +1497,27 @@ pub fn read_key_exportable(
     }
     let (p, _, attribute) = seen.ok_or_else(|| format!("vaultkey: no vault returned the policy of {handle:?}"))?;
     let person = crate::export_rules::key_exportable(&p, &app_id_hex)?;
-    Ok(attribute && person)
+    Ok(KeyPolicyRead { exportable: attribute && person, profiles: tee_profiles(&p) })
+}
+
+/// The TEE profiles of a policy (`principals.tees[].Tee`) with their required
+/// OIDs, values lower-cased.
+fn tee_profiles(policy: &serde_json::Value) -> Vec<enclave_os_insights::approval::Profile> {
+    let tees = policy.pointer("/principals/tees").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+    tees.iter()
+        .filter_map(|t| t.get("Tee"))
+        .map(|tee| enclave_os_insights::approval::Profile {
+            required_oids: tee
+                .get("required_oids")
+                .and_then(|r| r.as_array())
+                .map(|rs| {
+                    rs.iter()
+                        .filter_map(|r| Some((r.get("oid")?.as_str()?.to_string(), r.get("value")?.as_str()?.to_ascii_lowercase())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// Before a narrowed renewal: the grant's policy must keep rule 0 (the app
@@ -1597,6 +1644,12 @@ fn build_ratls_policy(
         client_identity: Some(ClientCertIdentity {
             code_hash: code_hash.to_vec(),
             app_id: app_id.map(|a| a.to_vec()),
+            // Always present on a WASM app's leg: the approved digest, or off.
+            insights: Some(
+                cfg.insights_digest
+                    .unwrap_or_else(|| enclave_os_insights::approval::digest_of(None))
+                    .to_vec(),
+            ),
         }),
         // The vault is platform infrastructure, not an app dependency.
         dependencies: None,
@@ -1763,6 +1816,7 @@ mod gone_tests {
             ca_roots_der: vec![],
             oidc_issuer: String::new(),
             acceptable_tcb_statuses: vec![],
+            insights_digest: None,
         }
     }
 

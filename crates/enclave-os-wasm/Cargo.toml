@@ -22,6 +22,9 @@ enclave-os-common = { path = "../../common", features = ["jwt", "crypto"] }
 # The direct-TLS branch of a vault-backed app's KEK (one derivation, shared
 # with the runtime that turns it into the ACME account key).
 enclave-os-direct = { path = "../enclave-os-direct" }
+# Usage insights: the vocabulary, the counter slots and the owner approval of
+# an app's insights block (OID 4.4). Pure, host-tested.
+enclave-os-insights = { path = "../enclave-os-insights" }
 enclave-os-kvstore = { path = "../enclave-os-kvstore" }
 enclave-os-egress = { path = "../enclave-os-egress" }
 

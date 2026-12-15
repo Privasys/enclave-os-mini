@@ -355,6 +355,14 @@ pub struct WasmLoad {
     /// must be loaded IDENTICALLY on every cluster node.
     #[serde(default)]
     pub txn_replay: bool,
+    /// The app's usage insights section: standard base64 of the raw bytes of
+    /// the component's `privasys:insights` custom section, extracted by the
+    /// builder before AOT (a precompiled component keeps no custom sections).
+    /// Absent or empty: no block. A malformed block refuses the load; a block
+    /// the owner's key profile does not approve at OID 4.4 runs with insights
+    /// off.
+    #[serde(default)]
+    pub insights: Option<String>,
     /// Optional per-app permission policy.
     ///
     /// When present, the enclave enforces per-function access control on

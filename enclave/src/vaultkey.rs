@@ -41,6 +41,7 @@ impl EnclaveClientCertSigner for OsClientCertSigner {
             &ca,
             &identity.code_hash,
             identity.app_id.as_deref(),
+            identity.insights.as_deref(),
             now,
         )
         .ok()?;

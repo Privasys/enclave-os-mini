@@ -154,6 +154,35 @@ impl Vocabulary {
     }
 }
 
+/// What an app's `privasys:insights` section says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Section {
+    /// The lists are in the section itself.
+    Lists(Vocabulary),
+    /// The lists come from the app's frozen configuration (its top-level
+    /// `insights` key), read once the configuration is complete.
+    FromConfiguration,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromConfig {
+    lists: String,
+}
+
+/// Parse a section's raw bytes. Anything that is neither a valid block nor
+/// exactly `{"lists":"configuration"}` is refused, and the load with it.
+pub fn parse_section(raw: &[u8]) -> Result<Section, String> {
+    if let Ok(f) = serde_json::from_slice::<FromConfig>(raw) {
+        return if f.lists == "configuration" {
+            Ok(Section::FromConfiguration)
+        } else {
+            Err(format!("insights: lists must be \"configuration\", not {:?}", f.lists))
+        };
+    }
+    Vocabulary::parse(raw).map(Section::Lists)
+}
+
 /// List positions are stored as `1 + index`, so 0 means "none".
 fn index(list: &[String], name: &str) -> Option<u8> {
     list.iter().position(|x| x == name).map(|i| (i + 1) as u8)
@@ -183,6 +212,15 @@ mod tests {
         assert_eq!(v.dimension_value("tier", "x"), None);
         assert_eq!(v.outcome("failed"), Some(2));
         assert_eq!(v.rows_per_slot, 500);
+    }
+
+    #[test]
+    fn a_section_is_a_block_or_a_pointer_to_the_configuration() {
+        assert_eq!(parse_section(br#"{"lists":"configuration"}"#), Ok(Section::FromConfiguration));
+        assert!(matches!(parse_section(SAMPLE.as_bytes()), Ok(Section::Lists(_))));
+        for bad in [&br#"{"lists":"image"}"#[..], br#"{"lists":"configuration","x":1}"#, b"not json", b"", br#"{}"#] {
+            assert!(parse_section(bad).is_err(), "{:?}", std::str::from_utf8(bad));
+        }
     }
 
     #[test]
