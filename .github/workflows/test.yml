@@ -102,6 +102,7 @@ jobs:
           - enclave-os-direct
           - enclave-os-frost
           - enclave-os-holder
+          - enclave-os-insights
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

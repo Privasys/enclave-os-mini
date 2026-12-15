@@ -1,0 +1,22 @@
+# Copyright (c) Privasys. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
+
+[package]
+name = "enclave-os-insights"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+description = "Usage insights for WASM apps: the closed vocabulary, the fixed-size ring of counter slots, distinct senders per day and the threshold applied on reads. Pure code; storage and time are injected."
+
+[lib]
+name = "enclave_os_insights"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# HMAC-SHA-256 of a sender id under the day's key.
+ring = "0.17"
+
+# Standalone (not a member of the root workspace): built as a path dependency
+# of the WASM crate, and testable directly with `cargo test`.
+[workspace]
