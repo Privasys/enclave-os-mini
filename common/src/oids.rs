@@ -143,8 +143,8 @@ pub const APP_IMAGE_REF_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 4, 3];
 pub const APP_IMAGE_REF_OID_STR: &str = "1.3.6.1.4.1.65230.4.3";
 
 /// Workload Insights Block — `1.3.6.1.4.1.65230.4.4` (Mini WASM apps): 32-byte
-/// SHA-256 of the app's insights block, or of `privasys-insights-off/v1` when
-/// insights is off. Always present on a WASM app's per-app leaf; the owner
+/// SHA-256(`privasys-insights-block/v1\n` || the app's raw insights block), or
+/// SHA-256(`privasys-insights-off/v1`) when insights is off. Always present on a WASM app's per-app leaf; the owner
 /// approves it by promoting a key profile that requires it next to 4.2.
 pub const APP_INSIGHTS_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 4, 4];
 /// Workload Insights Block (dotted-string).

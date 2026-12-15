@@ -19,10 +19,22 @@ pub const INSIGHTS_OID: &str = "1.3.6.1.4.1.65230.4.4";
 pub const CODE_OID: &str = "1.3.6.1.4.1.65230.4.2";
 /// Hashed to make the digest stamped when insights is off.
 pub const OFF_MARKER: &[u8] = b"privasys-insights-off/v1";
+/// Prefixed to a block's bytes before hashing, so no block can digest to the
+/// off value.
+pub const BLOCK_PREFIX: &[u8] = b"privasys-insights-block/v1\n";
 
-/// SHA-256 of the block's raw bytes, or of [`OFF_MARKER`] when there is none.
+/// SHA-256(`privasys-insights-block/v1\n` || raw block bytes), or
+/// SHA-256(`privasys-insights-off/v1`) when there is no block (absent or empty).
 pub fn digest_of(block: Option<&[u8]>) -> [u8; 32] {
-    let d = digest::digest(&digest::SHA256, block.filter(|b| !b.is_empty()).unwrap_or(OFF_MARKER));
+    let d = match block.filter(|b| !b.is_empty()) {
+        Some(b) => {
+            let mut c = digest::Context::new(&digest::SHA256);
+            c.update(BLOCK_PREFIX);
+            c.update(b);
+            c.finish()
+        }
+        None => digest::digest(&digest::SHA256, OFF_MARKER),
+    };
     let mut out = [0u8; 32];
     out.copy_from_slice(d.as_ref());
     out
@@ -101,6 +113,11 @@ mod tests {
         assert_eq!(digest_of(None), digest_of(Some(b"")));
         assert_ne!(digest_of(None), digest_of(Some(b"{}")));
         assert_eq!(hex(&digest_of(None)).len(), 64);
+        // A block made of the off label itself does not digest to off.
+        assert_ne!(digest_of(Some(OFF_MARKER)), digest_of(None));
+        // Fixed vectors, for the builder and the control plane.
+        assert_eq!(hex(&digest_of(None)), hex(digest::digest(&digest::SHA256, b"privasys-insights-off/v1").as_ref()));
+        assert_eq!(hex(&digest_of(Some(b"{}"))), hex(digest::digest(&digest::SHA256, b"privasys-insights-block/v1\n{}").as_ref()));
     }
 
     #[test]
