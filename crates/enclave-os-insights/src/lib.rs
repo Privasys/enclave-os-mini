@@ -10,6 +10,7 @@
 //! on reads ([`read`]). Storage (the runtime's `rt:<name>` table), time and
 //! randomness are the caller's.
 
+pub mod approval;
 pub mod read;
 pub mod row;
 pub mod senders;
