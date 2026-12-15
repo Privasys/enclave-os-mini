@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 
 use crate::row::RowKey;
 

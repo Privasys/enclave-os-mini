@@ -14,8 +14,9 @@ name = "enclave_os_insights"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# HMAC-SHA-256 of a sender id under the day's key.
-ring = "0.17"
+# HMAC-SHA-256 of a sender id under the day's key, through AWS-LC like the
+# rest of the enclave's crypto (same features as enclave-os-direct).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
 
 # Standalone (not a member of the root workspace): built as a path dependency
 # of the WASM crate, and testable directly with `cargo test`.
