@@ -20,8 +20,8 @@ pub mod tee_servers;
 #[path = "../../../crates/enclave-os-vault/src/mutability.rs"]
 pub mod mutability;
 
-#[path = "../../../crates/enclave-os-vault/src/anchor_state.rs"]
-pub mod anchor_state;
+#[path = "../../../crates/enclave-os-vault/src/f5_key.rs"]
+pub mod f5_key;
 
 #[path = "../../../crates/enclave-os-vault/src/carry_freeze.rs"]
 pub mod carry_freeze;

@@ -14,7 +14,7 @@
 //! See `docs/vault.md` for the full design and `Cargo.toml` for
 //! dependencies.
 
-pub mod anchor_state;
+pub mod f5_key;
 pub mod carry_freeze;
 pub mod approvals;
 pub mod audit;
@@ -41,7 +41,7 @@ pub mod types;
 pub mod v2;
 pub mod verdict_cache;
 
-mod anchor;
+mod carry;
 mod create;
 mod delete;
 mod ops;
@@ -215,16 +215,6 @@ impl EnclaveModule for VaultModule {
                 handle,
                 message_b64,
             } => handle_mac(&handle, &message_b64, ctx),
-            VaultRequest::ReadAnchor { handle } => anchor::handle_read(&handle, ctx),
-            VaultRequest::AdvanceAnchor {
-                handle,
-                from,
-                prev_hash_b64,
-                next_hash_b64,
-            } => anchor::handle_advance(&handle, from, &prev_hash_b64, &next_hash_b64, ctx),
-            VaultRequest::SyncAnchor { handle, version, hash_b64 } => {
-                anchor::handle_sync(&handle, version, &hash_b64, ctx)
-            }
 
             VaultRequest::ReadAuditLog {
                 handle,
@@ -242,12 +232,12 @@ impl EnclaveModule for VaultModule {
                 pending_id,
                 binding,
             } => handle_promote_pending(&handle, pending_id, binding, ctx),
-            VaultRequest::DiscardCarry { handle } => anchor::handle_discard_carry(&handle, ctx),
+            VaultRequest::DiscardCarry { handle } => carry::handle_discard_carry(&handle, ctx),
             VaultRequest::FreezeForCarry { handle, policy_version, seconds } => {
-                anchor::handle_freeze_for_carry(&handle, policy_version, seconds, ctx)
+                carry::handle_freeze_for_carry(&handle, policy_version, seconds, ctx)
             }
             VaultRequest::RetireTee { handle, tee_index, binding } => {
-                anchor::handle_retire_tee(&handle, tee_index, binding, ctx)
+                pending::handle_retire_tee(&handle, tee_index, binding, ctx)
             }
             VaultRequest::RevokePendingProfile { handle, pending_id } => {
                 handle_revoke_pending(&handle, pending_id, ctx)
@@ -557,11 +547,10 @@ fn rule_asks_approval(policy: &KeyPolicy, op: Operation) -> bool {
 /// Whether the key has expired. Without trusted time a key counts as
 /// expired: fail closed.
 pub(crate) fn expired(record: &KeyRecord) -> bool {
-    // An anchor, and an app's F5 derivation key, cannot be re-created by
-    // their enclave with the same state or material (the F5 key decides the
-    // verifier's published keys): they do not expire. Their old enclaves are
-    // retired instead (RetireTee).
-    if crate::anchor_state::never_expires(record.key_type, &record.handle) {
+    // An app's F5 derivation key cannot be re-created by its enclave with
+    // the same material (it decides the verifier's published keys): it does
+    // not expire. Its old enclaves are retired instead (RetireTee).
+    if crate::f5_key::is_f5_derive_key(record.key_type, &record.handle) {
         return false;
     }
     now_secs().map_or(true, |now| now > record.expires_at)

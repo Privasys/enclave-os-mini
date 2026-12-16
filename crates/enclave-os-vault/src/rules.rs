@@ -34,7 +34,7 @@ pub(crate) fn handle_update_policy(
     // A change that is not a narrowing waits while the key is carried; a
     // narrowing always applies (and ends the freeze by moving the version).
     if crate::narrow::narrows(&record.policy, &new_policy).is_err() {
-        if let Err(e) = crate::anchor::refuse_widening(&record) {
+        if let Err(e) = crate::carry::refuse_widening(&record) {
             let _ = audit_denial(ctx, &mut record, "UpdatePolicy", &caller, AuditDecision::Denied, &e);
             return VaultResponse::Error(e);
         }

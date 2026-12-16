@@ -115,9 +115,6 @@ pub(crate) fn op_name(op: Operation) -> &'static str {
         Operation::Sign => "Sign",
         Operation::Mac => "Mac",
         Operation::PromoteProfile => "PromoteProfile",
-        Operation::ReadAnchor => "ReadAnchor",
-        Operation::AdvanceAnchor => "AdvanceAnchor",
-        Operation::SyncAnchor => "SyncAnchor",
     }
 }
 
