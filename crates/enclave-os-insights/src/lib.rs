@@ -12,6 +12,7 @@
 
 pub mod approval;
 pub mod read;
+pub mod recorder;
 pub mod row;
 pub mod senders;
 pub mod slot;

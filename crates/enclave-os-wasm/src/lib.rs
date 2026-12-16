@@ -161,6 +161,10 @@ fn kv_bytes_key(name: &str) -> Vec<u8> {
 pub struct WasmModule {
     registry: Mutex<AppRegistry>,
     metrics: Mutex<WasmMetricsStore>,
+    /// Usage insights counters per app (usage insights plan, section 11),
+    /// made on the app's first counted call from its approved section.
+    /// `None`: the app has no approved block counted here.
+    insights: Mutex<std::collections::BTreeMap<String, Option<enclave_os_insights::recorder::Recorder>>>,
 }
 
 impl WasmModule {
@@ -224,6 +228,7 @@ impl WasmModule {
         Ok(Self {
             registry: Mutex::new(registry),
             metrics: Mutex::new(metrics_store),
+            insights: Mutex::new(std::collections::BTreeMap::new()),
         })
     }
 
@@ -294,6 +299,15 @@ impl WasmModule {
         // Register per-app identity with the global CertStore
         register_app_identity(&meta);
 
+        // Insights: what the app's leaf attests, and counters made afresh
+        // from the newly approved section on the next call.
+        enclave_os_common::enclave_log_info!(
+            "insights: {}: leaf 4.4 = {}",
+            name,
+            if meta.insights_section.is_some() { "on" } else { "off" }
+        );
+        self.forget_insights(name);
+
         Ok(())
     }
 
@@ -313,8 +327,54 @@ impl WasmModule {
             self.remove_app_from_kv(name);
             enclave_os_common::ocall::cert_store_unregister(h);
         }
+        self.forget_insights(name);
 
         hostname.is_some()
+    }
+
+    /// Drop an app's insights counters (on load and unload).
+    fn forget_insights(&self, name: &str) {
+        if let Ok(mut m) = self.insights.lock() {
+            m.remove(name);
+        }
+    }
+
+    /// Count one call for the app's usage insights, if its owner approved a
+    /// block. `app` and `function` are the caller's words: an app that is
+    /// not known counts nothing, a function the vocabulary does not list
+    /// counts as `other`. Without trusted time nothing is counted.
+    fn record_insights(&self, call: &WasmCall, status: u8, started_ms: Option<u64>, sender: Option<&str>) {
+        let Ok(now_ms) = enclave_os_common::ocall::get_current_time_ms() else { return };
+        let latency_ms = started_ms.map_or(0, |s| now_ms.saturating_sub(s));
+        let Ok(mut all) = self.insights.lock() else { return };
+        if !all.contains_key(&call.app) {
+            let section = match self.registry.lock() {
+                Ok(r) => match r.get_known(&call.app) {
+                    Some(meta) => meta.insights_section.clone(),
+                    None => return,
+                },
+                Err(_) => return,
+            };
+            // A section naming the frozen configuration starts counting once
+            // the configuration is read (insights phase 2c).
+            let recorder = match section.as_deref().map(enclave_os_insights::vocab::parse_section) {
+                Some(Ok(enclave_os_insights::vocab::Section::Lists(v))) => {
+                    Some(enclave_os_insights::recorder::Recorder::new(v))
+                }
+                _ => None,
+            };
+            all.insert(call.app.clone(), recorder);
+        }
+        if let Some(Some(rec)) = all.get_mut(&call.app) {
+            let c = enclave_os_insights::recorder::Call {
+                route: &call.function,
+                status,
+                latency_ms,
+                sender: sender.map(str::as_bytes),
+                dims: [0; 4],
+            };
+            rec.record_call(now_ms / 1000, &c, &mut enclave_os_insights::recorder::fresh_day_key);
+        }
     }
 
     /// List all known apps with metadata.
@@ -482,7 +542,7 @@ impl WasmModule {
     /// serialized return values are handed back to the raft layer,
     /// which commits them alongside the write-set proposal.
     pub fn call_for_transaction(&self, call: &WasmCall) -> Result<serde_json::Value, String> {
-        match self.dispatch_call(call, None) {
+        match self.dispatch_call(call, None, &mut 0) {
             WasmResult::Ok { returns, .. } => {
                 serde_json::to_value(&returns).map_err(|e| format!("serialize returns: {e}"))
             }
@@ -490,7 +550,11 @@ impl WasmModule {
         }
     }
 
-    fn dispatch_call(&self, call: &WasmCall, auth: Option<AuthResult>) -> WasmResult {
+    /// `status` is set to the call's insights status class: refused until
+    /// the function runs, then ok, app error (a trap or the function's own
+    /// error) or refused (fuel exhausted).
+    fn dispatch_call(&self, call: &WasmCall, auth: Option<AuthResult>, status: &mut u8) -> WasmResult {
+        *status = enclave_os_insights::row::STATUS_REFUSED;
         // Ensure the app is compiled.  This is a no-op when the app
         // is already in the `loaded` map.
         if let Err(e) = self.ensure_app_loaded(&call.app) {
@@ -608,6 +672,16 @@ impl WasmModule {
         // sealed-KV). The AppContext is per-call, so this is the delta.
         let sdk_usage = prep.store.data().usage.clone();
 
+        *status = match &call_err {
+            Some(e) if matches!(e.downcast_ref::<wasmtime::Trap>(), Some(wasmtime::Trap::OutOfFuel)) => {
+                enclave_os_insights::row::STATUS_REFUSED
+            }
+            Some(_) => enclave_os_insights::row::STATUS_APP_ERROR,
+            None if matches!(results.first(), Some(wasmtime::component::Val::Result(Err(_)))) => {
+                enclave_os_insights::row::STATUS_APP_ERROR
+            }
+            None => enclave_os_insights::row::STATUS_OK,
+        };
         let mut result = if let Some(e) = call_err {
             WasmResult::Error {
                 message: format!("call failed: {:#}", e),
@@ -729,6 +803,25 @@ impl WasmModule {
         }
 
         result
+    }
+
+    /// A caller's call (`/rpc` or an MCP tool): permissions, then the call,
+    /// each counted for the app's usage insights. A refusal by permissions
+    /// counts as refused, with no sender.
+    fn counted_call(&self, call: &WasmCall, ctx: &RequestContext) -> Response {
+        let started_ms = enclave_os_common::ocall::get_current_time_ms().ok();
+        let auth = match self.check_app_permissions(call, ctx) {
+            Ok(a) => a,
+            Err(response) => {
+                self.record_insights(call, enclave_os_insights::row::STATUS_REFUSED, started_ms, None);
+                return response;
+            }
+        };
+        let sender = auth.as_ref().and_then(|a| a.user_id.clone());
+        let mut status = enclave_os_insights::row::STATUS_REFUSED;
+        let result = self.dispatch_call(call, auth, &mut status);
+        self.record_insights(call, status, started_ms, sender.as_deref());
+        Response::Data(serialize_or_error(&result))
     }
 
     /// Enforce per-app permission policy on a `wasm_call`.
@@ -1728,12 +1821,7 @@ impl EnclaveModule for WasmModule {
 
         // 1. wasm_call — execute a function (app-level permissions)
         if let Some(ref call) = envelope.wasm_call {
-            let auth = match self.check_app_permissions(call, ctx) {
-                Ok(a) => a,
-                Err(response) => return Some(response),
-            };
-            let result = self.dispatch_call(call, auth);
-            return Some(Response::Data(serialize_or_error(&result)));
+            return Some(self.counted_call(call, ctx));
         }
 
         // 2. wasm_load — load (or replace) an app
@@ -2179,12 +2267,7 @@ impl EnclaveModule for WasmModule {
                 }
             };
             // Re-use the same permission + dispatch path as wasm_call.
-            let auth = match self.check_app_permissions(&wasm_call, ctx) {
-                Ok(a) => a,
-                Err(response) => return Some(response),
-            };
-            let result = self.dispatch_call(&wasm_call, auth);
-            return Some(Response::Data(serialize_or_error(&result)));
+            return Some(self.counted_call(&wasm_call, ctx));
         }
 
         // No recognised field — decline so other modules can try.
