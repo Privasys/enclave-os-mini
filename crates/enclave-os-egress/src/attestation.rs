@@ -247,15 +247,30 @@ pub fn verify_quote_for_platforms(
             headers.push(("Authorization".to_string(), auth.to_string()));
         }
 
-        let resp = client::https_fetch(
+        let mut timings = client::FetchTimings::default();
+        let fetched = client::https_fetch_timed(
             "POST",
             server_url,
             &headers,
             Some(body.as_bytes()),
             store,
             None, // Standard HTTPS — the attestation server is not behind RA-TLS.
-        )
-        .map_err(|e| {
+            &mut timings,
+        );
+        // One line per outbound call: the host and where the time went,
+        // never the evidence or the request.
+        let host = client::parse_url(server_url).map(|(h, _, _)| h).unwrap_or_default();
+        let status = fetched.as_ref().map(|r| r.status.to_string()).unwrap_or_else(|_| "error".into());
+        enclave_os_common::enclave_log_info!(
+            "attestation server {}: status={} connect={}ms tls={}ms headers={}ms total={}ms",
+            host,
+            status,
+            timings.connect_ms,
+            timings.tls_ms,
+            timings.headers_ms,
+            timings.total_ms
+        );
+        let resp = fetched.map_err(|e| {
             format!(
                 "attestation server request to {} failed: {}",
                 server_url, e

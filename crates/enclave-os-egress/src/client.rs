@@ -343,6 +343,38 @@ pub fn https_fetch(
     root_store: &RootCertStore,
     ratls: Option<&RaTlsPolicy>,
 ) -> Result<HttpResponse, String> {
+    https_fetch_timed(method, url, headers, body, root_store, ratls, &mut FetchTimings::default())
+}
+
+/// Where the time of one [`https_fetch_timed`] went, in milliseconds of the
+/// enclave's clock. A phase not reached stays 0.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FetchTimings {
+    /// TCP connect.
+    pub connect_ms: u64,
+    /// TLS handshake.
+    pub tls_ms: u64,
+    /// From the request sent to the first response bytes.
+    pub headers_ms: u64,
+    /// The whole call.
+    pub total_ms: u64,
+}
+
+fn clock_ms() -> u64 {
+    ocall::get_current_time_ms().unwrap_or(0)
+}
+
+/// [`https_fetch`], recording where the time went in `timings`, also when
+/// the call fails.
+pub fn https_fetch_timed(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    root_store: &RootCertStore,
+    ratls: Option<&RaTlsPolicy>,
+    timings: &mut FetchTimings,
+) -> Result<HttpResponse, String> {
     let (host, port, path) = parse_url(url)?;
     let request_bytes = build_request(method, &host, &path, headers, body)?;
 
@@ -354,6 +386,7 @@ pub fn https_fetch(
         root_store,
         ratls,
         false,
+        Some(timings),
     ))
 }
 
@@ -378,6 +411,7 @@ pub async fn https_fetch_async(
         root_store,
         ratls,
         crate::netchan::is_available(),
+        None,
     )
     .await
 }
@@ -489,14 +523,39 @@ async fn https_request_inner(
     root_store: &RootCertStore,
     ratls: Option<&RaTlsPolicy>,
     async_io: bool,
+    mut timings: Option<&mut FetchTimings>,
 ) -> Result<HttpResponse, String> {
     let (tls_config, identity_auth) = build_client_config(root_store, ratls)
         .map_err(|e| e.to_string())?;
 
-    let mut net = Transport::connect(host, port, async_io)?;
-    let result =
-        https_exchange(&mut net, host, request, tls_config, identity_auth, ratls).await;
+    let start = timings.as_ref().map(|_| clock_ms());
+    let net = Transport::connect(host, port, async_io);
+    if let (Some(t), Some(s)) = (timings.as_deref_mut(), start) {
+        t.connect_ms = clock_ms().saturating_sub(s);
+    }
+    let mut net = match net {
+        Ok(n) => n,
+        Err(e) => {
+            if let (Some(t), Some(s)) = (timings.as_deref_mut(), start) {
+                t.total_ms = clock_ms().saturating_sub(s);
+            }
+            return Err(e);
+        }
+    };
+    let result = https_exchange(
+        &mut net,
+        host,
+        request,
+        tls_config,
+        identity_auth,
+        ratls,
+        timings.as_deref_mut(),
+    )
+    .await;
     net.close();
+    if let (Some(t), Some(s)) = (timings, start) {
+        t.total_ms = clock_ms().saturating_sub(s);
+    }
     result
 }
 
@@ -508,15 +567,19 @@ async fn https_exchange(
     tls_config: Arc<ClientConfig>,
     identity_auth: Option<Arc<IdentityClientAuth>>,
     ratls: Option<&RaTlsPolicy>,
+    mut timings: Option<&mut FetchTimings>,
 ) -> Result<HttpResponse, String> {
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|_| "invalid server name".to_string())?;
     let mut tls_conn = ClientConnection::new(tls_config, server_name.to_owned())
         .map_err(|e| format!("TLS init failed: {}", e))?;
 
-    tls_handshake(net, &mut tls_conn)
-        .await
-        .map_err(|e| format!("TLS handshake failed: {e}"))?;
+    let tls_start = timings.as_ref().map(|_| clock_ms());
+    let handshake = tls_handshake(net, &mut tls_conn).await;
+    if let (Some(t), Some(s)) = (timings.as_deref_mut(), tls_start) {
+        t.tls_ms = clock_ms().saturating_sub(s);
+    }
+    handshake.map_err(|e| format!("TLS handshake failed: {e}"))?;
 
     // RA-TLS v2: the evidence exchange runs after the handshake and before
     // any request data. The quote is verified against the policy
@@ -533,6 +596,7 @@ async fn https_exchange(
         writer.write_all(request).map_err(|e| format!("write failed: {}", e))?;
     }
     flush_tls(net, &mut tls_conn).map_err(|_| "flush failed".to_string())?;
+    let mut sent_at = timings.as_ref().map(|_| clock_ms());
 
     // Read the complete response with cursor-based multi-record TLS
     // reads. We MUST drain decrypted plaintext between successive
@@ -554,6 +618,9 @@ async fn https_exchange(
         match net.recv(&mut net_buf).await {
             Ok(0) => break,
             Ok(n) => {
+                if let (Some(t), Some(s)) = (timings.as_deref_mut(), sent_at.take()) {
+                    t.headers_ms = clock_ms().saturating_sub(s);
+                }
                 // A single recv may contain multiple TLS records.
                 // Feed them all to rustls, draining plaintext after
                 // each decryption pass.
