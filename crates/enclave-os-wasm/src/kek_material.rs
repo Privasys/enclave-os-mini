@@ -170,6 +170,18 @@ pub fn may_generate_dek(
     }
 }
 
+/// Refuses a new data key while the app's tables hold data and no wrapped
+/// key of this app id is on the host: that data belongs to a previous app
+/// that had the same name, and a new app never opens or adopts it.
+pub fn refuse_leftover_tables(app_name: &str, tables_hold_data: bool, app_id_has_wrapped_key: bool) -> Result<(), String> {
+    if tables_hold_data && !app_id_has_wrapped_key {
+        return Err(format!(
+            "data left by a previous app named {app_name} is still on this host; delete it first (wasm_delete)"
+        ));
+    }
+    Ok(())
+}
+
 // ===========================================================================
 //  Share payload framing: generation(16) || X(1) || data
 // ===========================================================================
@@ -489,5 +501,16 @@ mod tests {
         assert!(may_generate_dek(KeyOrigin::Created, true, "h").is_ok());
         assert!(may_generate_dek(KeyOrigin::Reconstructed, false, "h").is_ok());
         assert!(may_generate_dek(KeyOrigin::Reconstructed, true, "h").is_err());
+    }
+
+    #[test]
+    fn leftover_tables_of_another_app_refuse_a_new_key() {
+        // Tables hold data, no wrapped key of this app id: another app's.
+        let e = refuse_leftover_tables("my-app", true, false).unwrap_err();
+        assert!(e.contains("previous app named my-app") && e.contains("wasm_delete"));
+        // This app's own data, or no data at all, passes this check.
+        assert!(refuse_leftover_tables("my-app", true, true).is_ok());
+        assert!(refuse_leftover_tables("my-app", false, false).is_ok());
+        assert!(refuse_leftover_tables("my-app", false, true).is_ok());
     }
 }

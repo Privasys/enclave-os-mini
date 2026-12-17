@@ -261,16 +261,23 @@ fn resolve_vault_backed_key(
             if origin == crate::kek_material::KeyOrigin::Reconstructed {
                 vaultkey::confirm_own_creator(&cfg, &vb.handle, code_hash, app_id_slice)?;
             }
+            // Data in the app's tables with no wrapped key under this app id
+            // on this host was written by another app that had the same name
+            // (no DEK of this app ever wrote it). A new app never opens or
+            // adopts that table: refuse until it is deleted (wasm_delete),
+            // whether this app's key was just created or reconstructed.
+            let tables_hold_data = app_kv_has_data(app_name)? || runtime_table_has_data(app_name)?;
+            let own_data = match app_id {
+                Some(id) => {
+                    let has_key = app_id_has_key_blob(&id)?;
+                    crate::kek_material::refuse_leftover_tables(app_name, tables_hold_data, has_key)?;
+                    tables_hold_data && has_key
+                }
+                None => app_kv_has_data(app_name)?,
+            };
             // A key that already existed with no blob here, while the app's
-            // KV holds data: a new DEK would orphan that data, so refuse. Data
-            // counts only if it can be this app's: with no wrapped key under
-            // this app id on this host, no DEK of this app ever wrote it (it
-            // is a leftover of another app that had the same name).
-            let own_data = app_kv_has_data(app_name)?
-                && match app_id {
-                    Some(id) => app_id_has_key_blob(&id)?,
-                    None => true,
-                };
+            // KV holds its own data: a new DEK would orphan that data, so
+            // refuse.
             may_generate_dek(origin, own_data, &vb.handle)?;
             let key = match byok {
                 Some(k) => k,
@@ -296,6 +303,13 @@ fn resolve_vault_backed_key(
 /// to answer, so the host scan is capped at one entry. The host can lie, but
 /// it can delete the data too: this guards against the enclave orphaning
 /// data by itself, not against the host.
+fn runtime_table_has_data(app_name: &str) -> Result<bool, String> {
+    let table = runtime_table(app_name);
+    enclave_os_common::ocall::kv_store_scan(table.as_bytes(), &[], &[], 1)
+        .map(|entries| !entries.is_empty())
+        .map_err(|e| format!("vaultkey: host kv scan of {table}: {e}"))
+}
+
 fn app_kv_has_data(app_name: &str) -> Result<bool, String> {
     let table = format!("app:{}", app_name);
     enclave_os_common::ocall::kv_store_scan(table.as_bytes(), &[], &[], 1)
