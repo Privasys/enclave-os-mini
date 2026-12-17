@@ -17,7 +17,7 @@
 //! get. Changing it is a runtime roll.
 //!
 //! Backups that also passed the handshake, for a future roll:
-//! `1.nts.nothingtohide.nl`, `ntp.miuku.net`, `time.cincura.net`,
+//! `ntp.miuku.net`, `time.cincura.net`,
 //! `ntp01.maillink.ch`.
 
 /// `(host, operator)`; NTS-KE on TCP 4460 unless the server redirects.
@@ -31,7 +31,7 @@ pub const NTS_SERVERS: [(&str, &str); 10] = [
     ("nts2.ntp.hr", "University of Zagreb FER, Croatia"),
     ("paris.time.system76.com", "System76, France"),
     ("ntp1.rdem-systems.com", "RDEM Systems, France"),
-    ("nts.teambelgium.net", "Team Belgium, Belgium"),
+    ("1.nts.nothingtohide.nl", "Nothing to Hide, Netherlands"),
 ];
 
 /// The hostnames alone, in list order.

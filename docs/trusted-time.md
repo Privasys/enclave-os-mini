@@ -166,7 +166,7 @@ roll, never configuration):
 | `nts2.ntp.hr` | University of Zagreb FER, Croatia |
 | `paris.time.system76.com` | System76, France |
 | `ntp1.rdem-systems.com` | RDEM Systems, France |
-| `nts.teambelgium.net` | Team Belgium, Belgium |
+| `1.nts.nothingtohide.nl` | Nothing to Hide, Netherlands |
 
 **Waiting without blocking the enclave.** In WASM builds, requests run as
 tasks on the enclave's event loop (see `enclave_os_wasm::executor`). A
