@@ -39,6 +39,7 @@ pub mod tee_servers;
 pub mod tomb;
 pub mod types;
 pub mod v2;
+pub mod verdict_cache;
 
 mod anchor;
 mod create;

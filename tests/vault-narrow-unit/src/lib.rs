@@ -2,7 +2,7 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
 //! Host-side tests of the vault's narrowed carry (crates/enclave-os-vault
-//! narrow.rs), of the servers that confirm a TEE principal (tee_servers.rs)
+//! narrow.rs), of the attestation verdict cache (verdict_cache.rs), of the servers that confirm a TEE principal (tee_servers.rs)
 //! and of who may change which policy field (mutability.rs).
 //! The vault crate itself builds only for SGX, so this crate
 //! compiles its policy types and the narrowing rules on the host, unchanged.
@@ -25,3 +25,6 @@ pub mod anchor_state;
 
 #[path = "../../../crates/enclave-os-vault/src/carry_freeze.rs"]
 pub mod carry_freeze;
+
+#[path = "../../../crates/enclave-os-vault/src/verdict_cache.rs"]
+pub mod verdict_cache;

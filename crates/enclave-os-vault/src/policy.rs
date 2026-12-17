@@ -293,17 +293,55 @@ pub(crate) fn tee_matches(
     ) else {
         return false;
     };
-    let verdicts = match enclave_os_egress::attestation::verify_quote_for_platforms(
-        &evidence.evidence,
-        &urls,
-        &profile.allowed_platform_ids,
-    ) {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
+    // The servers' verdict on this exact evidence, in this verification
+    // context, may come from the short-lived cache (verdict_cache.rs); every
+    // check below runs on each call against the current profile.
+    let key_digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        &crate::verdict_cache::key_material(&evidence.evidence, &urls, &profile.allowed_platform_ids),
+    );
+    let mut key = [0u8; 32];
+    key.copy_from_slice(key_digest.as_ref());
+    let valid_until = enclave_os_common::attest::quote_valid_until(&pe.quote_time)
+        .and_then(|t| u64::try_from(t).ok());
+
+    crate::verdict_cache::verdicts_then_checks(
+        &VERDICTS,
+        key,
+        crate::now_secs(),
+        valid_until,
+        urls.len(),
+        || {
+            enclave_os_egress::attestation::verify_quote_for_platforms(
+                &evidence.evidence,
+                &urls,
+                &profile.allowed_platform_ids,
+            )
+        },
+        |(hits, misses)| {
+            enclave_os_common::enclave_log_info!("verdict cache: hits={hits} misses={misses}");
+        },
+        |verdicts| admit(verdicts, profile, &evidence),
+    )
+}
+
+/// Verdicts of the attestation servers, cached for a few minutes per
+/// evidence and verification context.
+static VERDICTS: std::sync::Mutex<
+    crate::verdict_cache::VerdictCache<enclave_os_egress::attestation::VerifyResponse>,
+> = std::sync::Mutex::new(crate::verdict_cache::VerdictCache::new());
+
+/// Everything checked on each call, whether the verdicts came from the
+/// servers just now or from the cache: the platform list, the TCB status,
+/// the measurement and the required OIDs, against the current profile.
+fn admit(
+    verdicts: &[enclave_os_egress::attestation::VerifyResponse],
+    profile: &AttestationProfile,
+    evidence: &crate::quote::PeerEvidence,
+) -> bool {
     // Hardware pinning (wire formats §14): every server must report a
     // platform identity on the list. No report, no release.
-    if enclave_os_egress::attestation::platform_allowed(&verdicts, &profile.allowed_platform_ids).is_err() {
+    if enclave_os_egress::attestation::platform_allowed(verdicts, &profile.allowed_platform_ids).is_err() {
         return false;
     }
     // Enforce the Intel platform TCB status reported by each server against
@@ -312,7 +350,7 @@ pub(crate) fn tee_matches(
     // opt-in or not). A server that reports no status is accepted for
     // compatibility — the sgx.fail downgrade gate only tightens when the
     // hardened attestation server actually derives a status.
-    for v in &verdicts {
+    for v in verdicts {
         if !enclave_os_egress::attestation::tcb_status_acceptable(
             &v.tcb_status,
             profile.acceptable_tcb_statuses.as_deref(),

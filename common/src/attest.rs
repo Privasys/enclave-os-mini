@@ -260,6 +260,12 @@ pub fn parse_quote_time(raw: &str) -> Option<i64> {
     Some(days * 86400 + hh * 3600 + mm * 60)
 }
 
+/// The Unix time after which evidence minted at `quote_time` is no longer
+/// accepted by [`check_quote_time`]. `None` when the field does not parse.
+pub fn quote_valid_until(raw: &str) -> Option<i64> {
+    parse_quote_time(raw).map(|t| t + QUOTE_MAX_AGE_SECS)
+}
+
 /// Rejects a `quote_time` older than the cache lifetime (24 h) or ahead of the
 /// clock by more than 5 minutes.
 pub fn check_quote_time(raw: &str, now_unix: i64) -> Result<(), String> {
