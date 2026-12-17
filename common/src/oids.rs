@@ -159,6 +159,14 @@ pub const APP_CONFIGURATION_HASH_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 5, 2];
 /// Workload Configuration Hash (dotted-string).
 pub const APP_CONFIGURATION_HASH_OID_STR: &str = "1.3.6.1.4.1.65230.5.2";
 
+/// Workload Network Egress — `1.3.6.1.4.1.65230.5.3`: UTF-8
+/// `"proxy-only sha256:<64 lower-case hex>"`, set by the TDX runtime from
+/// the egress rules it installed and read back, present only when the app's
+/// network block confines egress. An app cannot declare it.
+pub const APP_NETWORK_EGRESS_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 65230, 5, 3];
+/// Workload Network Egress (dotted-string).
+pub const APP_NETWORK_EGRESS_OID_STR: &str = "1.3.6.1.4.1.65230.5.3";
+
 /// App-defined extensions root — `1.3.6.1.4.1.65230.5.4`. Apps install values
 /// at `5.4.{n}` through the SDK `set-attestation-extension(arc-suffix, value)`
 /// call; the root itself never carries a value.

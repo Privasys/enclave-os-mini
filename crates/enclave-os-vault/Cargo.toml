@@ -60,3 +60,5 @@ aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sy
 # Test vectors only (credential_vectors.rs): deterministic RFC 6979 signatures
 # with a published test key. Never linked into the enclave.
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+# Test certificates only (quote.rs): never linked into the enclave.
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "x509-parser"] }

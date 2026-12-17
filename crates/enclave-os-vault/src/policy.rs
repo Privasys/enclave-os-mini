@@ -374,16 +374,15 @@ fn admit(
     // after that check.
 
     // 5. Required OIDs.
-    for req in &profile.required_oids {
-        let ok = evidence
-            .oid_claims
-            .iter()
-            .any(|(oid, val)| oid == &req.oid && val == &req.value);
-        if !ok {
-            return false;
-        }
-    }
-    true
+    required_oids_met(&evidence.oid_claims, &profile.required_oids)
+}
+
+/// Whether every required OID is among the claims with exactly the required
+/// value (lower-case hex of the raw extension value).
+pub(crate) fn required_oids_met(claims: &[(String, String)], required: &[crate::types::OidRequirement]) -> bool {
+    required
+        .iter()
+        .all(|req| claims.iter().any(|(oid, val)| oid == &req.oid && val == &req.value))
 }
 
 fn measurement_matches(identity: &crate::quote::QuoteIdentity, allowed: &[Measurement]) -> bool {

@@ -36,6 +36,9 @@ const CLAIM_OIDS: &[&str] = &[
     // drop the leaf's app-id and a policy requiring it could never match. See
     // the MR_APP / promote-step-up design.
     enclave_os_common::oids::APP_ID_OID_STR,
+    // Workload Network Egress (5.3), so a key profile can require the egress
+    // confinement the runtime attests.
+    enclave_os_common::oids::APP_NETWORK_EGRESS_OID_STR,
 ];
 
 // ---------------------------------------------------------------------------
@@ -93,3 +96,59 @@ pub fn dissect_peer_cert(der: &[u8], quote: &[u8]) -> Result<PeerEvidence, Strin
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::OidRequirement;
+
+    /// The runtime's 5.3 value for proxy uid 9400, port 10026.
+    const EGRESS: &str = "proxy-only sha256:fd0a24c1bfd9272d83001a1c5ddfb3e0fcedc6c8c53b31960918ab5eea3b7c94";
+
+    /// A leaf carrying `extensions` as raw values (no DER wrapping), as the
+    /// runtimes write them.
+    fn leaf(extensions: &[(&[u64], &[u8])]) -> Vec<u8> {
+        let mut params = rcgen::CertificateParams::new(vec!["peer".to_string()]).unwrap();
+        for (oid, value) in extensions {
+            params
+                .custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(oid, value.to_vec()));
+        }
+        let key = rcgen::KeyPair::generate().unwrap();
+        params.self_signed(&key).unwrap().der().to_vec()
+    }
+
+    fn require(oid: &str, value: &str) -> Vec<OidRequirement> {
+        vec![OidRequirement { oid: oid.to_string(), value: value.to_string() }]
+    }
+
+    #[test]
+    fn the_network_egress_claim_is_collected_as_hex_of_its_raw_value() {
+        let der = leaf(&[(enclave_os_common::oids::APP_NETWORK_EGRESS_OID, EGRESS.as_bytes())]);
+        let peer = dissect_peer_cert(&der, &[]).unwrap();
+        assert_eq!(
+            peer.oid_claims,
+            vec![(
+                enclave_os_common::oids::APP_NETWORK_EGRESS_OID_STR.to_string(),
+                hex_encode(EGRESS.as_bytes())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_required_network_egress_value_matches_only_exactly() {
+        let oid = enclave_os_common::oids::APP_NETWORK_EGRESS_OID_STR;
+        let claims = dissect_peer_cert(&leaf(&[(enclave_os_common::oids::APP_NETWORK_EGRESS_OID, EGRESS.as_bytes())]), &[])
+            .unwrap()
+            .oid_claims;
+        assert!(crate::policy::required_oids_met(&claims, &require(oid, &hex_encode(EGRESS.as_bytes()))));
+        // Another rule set.
+        let other = EGRESS.replace("fd0a", "fd0b");
+        assert!(!crate::policy::required_oids_met(&claims, &require(oid, &hex_encode(other.as_bytes()))));
+        // Upper-case hex is a different value.
+        assert!(!crate::policy::required_oids_met(&claims, &require(oid, &hex_encode(EGRESS.as_bytes()).to_uppercase())));
+        // A leaf without the claim never meets the requirement.
+        let none = dissect_peer_cert(&leaf(&[]), &[]).unwrap().oid_claims;
+        assert!(!crate::policy::required_oids_met(&none, &require(oid, &hex_encode(EGRESS.as_bytes()))));
+    }
+}
