@@ -73,8 +73,8 @@ struct Session {
     c2s: Vec<u8>,
     s2c: Vec<u8>,
     cookies: Vec<Vec<u8>>,
-    ntp_host: String,
-    ntp_port: u16,
+    /// Where the NTP requests go, in order (see [`ntske::ntp_targets`]).
+    ntp_targets: Vec<ntske::NtpTarget>,
     /// The time the certificate chain was checked at. The server's time
     /// cannot be earlier: no certificate is issued in the future.
     checked_at_ms: i64,
@@ -173,12 +173,35 @@ fn send_request(s: &mut Session, rng: &SystemRandom, suspend: bool) -> Result<In
     let nonce: [u8; MAX_NONCE_LEN] = random(rng)?;
     let pkt = ntp::build_request(s.aead, &s.c2s, &cookie, &uid, &xmt, &nonce[..s.aead.nonce_len()])
         .ok_or("request encryption failed")?;
-    let sock = Udp::open(&s.ntp_host, s.ntp_port, suspend)?;
-    if let Err(e) = sock.send(&pkt) {
-        sock.close();
-        return Err(e);
+    // The first target that takes the datagram. Only a failure to send moves
+    // on (the packet never left), so one cookie is spent on one request.
+    let mut last_err = String::from("no NTP address");
+    for t in &s.ntp_targets {
+        if t.fallback {
+            enclave_os_common::enclave_log_info!(
+                "trusted time: the NTP address the key exchange named could not be used ({last_err}); falling back to {}:{} over IPv4",
+                t.host,
+                t.port
+            );
+        }
+        let sock = match Udp::open(&t.host, t.port, t.ipv6, suspend) {
+            Ok(sock) => sock,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        match sock.send(&pkt) {
+            Ok(()) => {
+                return Ok(InFlight { sock, uid, xmt, aead: s.aead, s2c: s.s2c.clone(), checked_at_ms: s.checked_at_ms })
+            }
+            Err(e) => {
+                sock.close();
+                last_err = e;
+            }
+        }
     }
-    Ok(InFlight { sock, uid, xmt, aead: s.aead, s2c: s.s2c.clone(), checked_at_ms: s.checked_at_ms })
+    Err(last_err)
 }
 
 async fn receive(f: &InFlight) -> Result<i64, String> {
@@ -249,8 +272,7 @@ async fn key_exchange_on(tcp: &mut Tcp, host: &str, floor_ms: i64) -> Result<Ses
         c2s,
         s2c,
         cookies: resp.cookies,
-        ntp_host: resp.server.unwrap_or_else(|| host.to_string()),
-        ntp_port: resp.port.unwrap_or(NTP_PORT),
+        ntp_targets: ntske::ntp_targets(host, resp.server.as_deref(), resp.port, NTP_PORT),
         checked_at_ms: checked_at.load(Ordering::Relaxed),
     })
 }
@@ -690,7 +712,8 @@ enum Udp {
 }
 
 impl Udp {
-    fn open(host: &str, port: u16, suspend: bool) -> Result<Self, String> {
+    /// `ipv6`: send from an IPv6 socket, for an IPv6 literal target.
+    fn open(host: &str, port: u16, ipv6: bool, suspend: bool) -> Result<Self, String> {
         #[cfg(feature = "wasm")]
         if suspend {
             // The proxy closes the socket after RECV_TIMEOUT_MS without a
@@ -700,7 +723,7 @@ impl Udp {
                 .map_err(|e| format!("udp open: {e}"));
         }
         let _ = suspend;
-        let fd = ocall::net_udp_bind("", 0).map_err(|e| format!("udp bind: {e}"))?;
+        let fd = ocall::net_udp_bind(if ipv6 { "::" } else { "" }, 0).map_err(|e| format!("udp bind: {e}"))?;
         Ok(Udp::Rpc { fd, host: host.to_string(), port })
     }
 

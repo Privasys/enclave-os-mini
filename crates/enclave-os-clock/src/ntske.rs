@@ -105,6 +105,42 @@ pub struct KeResponse {
     pub port: Option<u16>,
 }
 
+/// One address to send a session's NTP requests to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NtpTarget {
+    /// Host or address literal, as the key exchange named it.
+    pub host: String,
+    pub port: u16,
+    /// Send from an IPv6 socket (the target is an IPv6 literal).
+    pub ipv6: bool,
+    /// The fallback to the key-exchange host, used only when the address
+    /// the exchange named cannot be sent to.
+    pub fallback: bool,
+}
+
+/// Where a session's NTP requests go, in order. The addresses come only from
+/// the authenticated key exchange: the server record it returned, else the
+/// host the exchange itself connected to. When the record is an IPv6 literal
+/// (which an IPv4-only host cannot send to), the exchange's own host follows
+/// as a fallback over IPv4, with the negotiated port. The NTP packets are
+/// authenticated with the exchange's keys, so a wrong address can only fail
+/// the sample, never pass a wrong time.
+pub fn ntp_targets(ke_host: &str, server: Option<&str>, port: Option<u16>, default_port: u16) -> Vec<NtpTarget> {
+    let port = port.unwrap_or(default_port);
+    let target = |host: &str, ipv6: bool, fallback: bool| NtpTarget { host: host.to_string(), port, ipv6, fallback };
+    match server {
+        None => alloc::vec![target(ke_host, false, false)],
+        Some(s) => {
+            let bare = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
+            if bare.parse::<core::net::Ipv6Addr>().is_ok() {
+                alloc::vec![target(bare, true, false), target(ke_host, false, true)]
+            } else {
+                alloc::vec![target(s, false, false)]
+            }
+        }
+    }
+}
+
 /// Why a KE response was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeError {
@@ -236,6 +272,34 @@ pub fn parse_response(buf: &[u8]) -> Result<Option<KeResponse>, KeError> {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn ntp_targets_follow_the_key_exchange() {
+        // No server record: the exchange's own host.
+        assert_eq!(
+            ntp_targets("nts.example", None, None, 123),
+            vec![NtpTarget { host: "nts.example".into(), port: 123, ipv6: false, fallback: false }]
+        );
+        // A name or an IPv4 literal: that address only.
+        assert_eq!(ntp_targets("nts.example", Some("ntp.example"), Some(4123), 123).len(), 1);
+        assert_eq!(
+            ntp_targets("nts.example", Some("192.0.2.7"), None, 123),
+            vec![NtpTarget { host: "192.0.2.7".into(), port: 123, ipv6: false, fallback: false }]
+        );
+    }
+
+    #[test]
+    fn an_ipv6_server_record_falls_back_to_the_exchange_host_over_ipv4() {
+        for record in ["2a01:3f7:3:51::4", "[2a01:3f7:3:51::4]"] {
+            assert_eq!(
+                ntp_targets("nts.netnod.se", Some(record), Some(4123), 123),
+                vec![
+                    NtpTarget { host: "2a01:3f7:3:51::4".into(), port: 4123, ipv6: true, fallback: false },
+                    NtpTarget { host: "nts.netnod.se".into(), port: 4123, ipv6: false, fallback: true },
+                ]
+            );
+        }
+    }
 
     fn response(aead: &[u8], extra: &[(bool, u16, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
