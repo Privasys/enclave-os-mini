@@ -422,6 +422,19 @@ pub fn evaluate_op(
     ctx: &RequestContext,
     op_binding: Option<&OpBinding>,
 ) -> Result<(), String> {
+    evaluate_op_step_up(policy, op, handle, ctx, op_binding).map(|_| ())
+}
+
+/// [`evaluate_op`], also telling whether the rule that granted `op` holds a
+/// WebAuthn `OidcStepUp`, which `evaluate_conditions` always checks as a
+/// single-use binding v2 on `op_binding`'s operation and target.
+pub(crate) fn evaluate_op_step_up(
+    policy: &KeyPolicy,
+    op: Operation,
+    handle: &str,
+    ctx: &RequestContext,
+    op_binding: Option<&OpBinding>,
+) -> Result<bool, String> {
     let (caller_ref, _role) = resolve_caller(policy, ctx).ok_or_else(|| {
         "caller is not in policy.principals (no OIDC subject or RA-TLS TEE \
          matches the key's PrincipalSet)"
@@ -442,7 +455,11 @@ pub fn evaluate_op(
             ctx,
             op_binding,
         ) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                return Ok(rule.requires.iter().any(|c| {
+                    matches!(c, Condition::OidcStepUp { required_amr, .. } if required_amr.iter().any(|a| a == "webauthn"))
+                }))
+            }
             Err(e) => last_err = Some(e),
         }
     }
@@ -882,6 +899,26 @@ pub(crate) fn keeps_key_trust(staged: &AttestationProfile, policy: &KeyPolicy) -
 /// Unordered, duplicate-insensitive equality for small profile field vecs.
 fn same_elements<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.iter().all(|x| b.contains(x)) && b.iter().all(|x| a.contains(x))
+}
+
+/// The one required OID an owner may drop from a key by promoting a profile
+/// without it: the workload's network egress rules (…65230.5.3). The owner
+/// decides what their app may reach; every other required OID stays
+/// append/strengthen-only.
+pub(crate) const OWNER_DROPPABLE_OIDS: &[&str] =
+    &[enclave_os_common::oids::APP_NETWORK_EGRESS_OID_STR];
+
+/// The OIDs the key enforces on every accepted profile that `promoted` lacks:
+/// `(droppable, refused)`. `refused` keeps the key's order, so the first one
+/// is the OID the strengthen-only error names, as before.
+pub(crate) fn missing_required_oids(
+    policy: &KeyPolicy,
+    promoted: &AttestationProfile,
+) -> (Vec<String>, Vec<String>) {
+    key_required_oids(policy)
+        .into_iter()
+        .filter(|oid| !promoted.required_oids.iter().any(|r| &r.oid == oid))
+        .partition(|oid| OWNER_DROPPABLE_OIDS.contains(&oid.as_str()))
 }
 
 /// The OIDs that EVERY accepted Tee profile already requires (the intersection of

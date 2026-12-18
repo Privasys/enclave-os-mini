@@ -1250,6 +1250,188 @@ mod tombstone_tests {
         assert_eq!(tomb::next_audit_seq(&store, h), 2);
     }
 
+    // ---- The owner may drop the network egress rules (5.3) ----------------
+
+    #[test]
+    fn only_the_owners_bound_promote_drops_the_egress_oid() {
+        use crate::types::{AttestationProfile, Measurement, OidRequirement, PendingProfile};
+        use enclave_os_common::oids::{APP_ID_OID_STR, APP_NETWORK_EGRESS_OID_STR};
+        init();
+        let h = "users/alice/egress-drop";
+        let prof = |rtmr1: &str, oids: &[&str]| AttestationProfile {
+            name: rtmr1.into(),
+            measurements: vec![Measurement::Tdx { mrtd: "aa".repeat(48), rtmr1: rtmr1.repeat(48), rtmr2: "cc".repeat(48) }],
+            attestation_servers: vec![crate::types::AttestationServer {
+                url: "https://as.privasys.org/verify".into(),
+                pinned_spki_sha256_hex: None,
+            }],
+            required_oids: oids.iter().map(|o| OidRequirement { oid: (*o).into(), value: "01".into() }).collect(),
+            acceptable_tcb_statuses: None,
+            allowed_platform_ids: Vec::new(),
+        };
+        let mut policy = alice_policy(serde_json::json!([
+            {"ops": ["PromoteProfile"], "principals": ["Owner", {"Manager": 0}], "requires": [{"OidcStepUp": {
+                "required_amr": ["webauthn"], "operation_bound": true, "fresh_for_seconds": 300, "binding": 2
+            }}]}
+        ]));
+        policy.principals.managers = vec![serde_json::from_value(serde_json::json!(
+            {"Oidc": {"issuer": "https://privasys.id", "sub": "bob", "required_roles": []}}
+        ))
+        .unwrap()];
+        policy.principals.tees = vec![Principal::Tee(prof("b1", &[APP_ID_OID_STR, APP_NETWORK_EGRESS_OID_STR]))];
+        let pending = |id: u32, p: AttestationProfile| PendingProfile {
+            id,
+            profile: p,
+            staged_at: NOW,
+            staged_by_sub: "platform".into(),
+            staged_by_platform: true,
+        };
+        let without_egress = prof("b2", &[APP_ID_OID_STR]);
+        let without_both = prof("b3", &[]);
+        let mut record = KeyRecord {
+            handle: h.into(),
+            key_type: KeyType::Aes256GcmKey,
+            exportable: false,
+            material: vec![42; 32],
+            public_key: None,
+            policy,
+            policy_version: 1,
+            created_at: NOW - 10,
+            expires_at: NOW + 1000,
+            pending_profiles: vec![pending(0, without_egress.clone()), pending(1, without_both.clone())],
+            audit_next_seq: 0,
+            next_pending_id: 2,
+            carry_freeze: None,
+            carry_freezes_started: Vec::new(),
+            threshold_vaults: Vec::new(),
+            key_check: None,
+            renewed_in_place_from: None,
+            created_by_owner_approval: false,
+            pending_creation: None,
+            creator: None,
+            carried_from: None,
+        };
+        audit_and_save(&mut record, "CreateKey", "oidc:alice", AuditDecision::Allowed, "").unwrap();
+        let (_, me, _) = v2::own_identity().unwrap();
+        // A bound promote approval from `sub` for profile `p` at policy version 1.
+        let approve = |sub: &str, p: &AttestationProfile, nonce: &str| {
+            let exp = NOW + 300;
+            let target = crate::policy::profile_binding_digest(p);
+            let text = v2::binding_v2_text(
+                &[me.clone()], "promote", h, &target, 1, &format!("oidc:0:{sub}"), "-", nonce, exp,
+            );
+            let mut c = ctx(sub);
+            let claims = c.oidc_claims.as_mut().unwrap();
+            claims.amr = vec!["webauthn".into()];
+            claims.iat = NOW;
+            claims.exp = exp;
+            claims.nonce = Some(nonce.into());
+            claims.vault_op = Some(v2::vault_op_v2(&text));
+            let binding = crate::types::BindingV2Request {
+                members: vec![me.clone()],
+                replaced_pd: None,
+                approvals: Vec::new(),
+                enrolments: Vec::new(),
+            };
+            (c, binding)
+        };
+        let strengthen_only = format!(
+            "pending profile is missing required OID {APP_NETWORK_EGRESS_OID_STR}: required_oids are append/strengthen-only"
+        );
+        // A manager's bound approval: refused with the strengthen-only error.
+        let (c, b) = approve("bob", &without_egress, "n-egress-1");
+        assert_eq!(err(handle_promote_pending(h, 0, Some(b), &c)), strengthen_only);
+        // The owner, without an approval: refused by the key's rule.
+        let e = err(handle_promote_pending(h, 0, None, &ctx("alice")));
+        assert!(e.contains("OidcStepUp"), "{e}");
+        // The owner's approval of another profile: refused by the binding.
+        let (c, b) = approve("alice", &without_both, "n-egress-2");
+        let e = err(handle_promote_pending(h, 0, Some(b), &c));
+        assert!(e.contains("vault_op does not bind"), "{e}");
+        // The owner's bound approval of a profile that also drops the app id:
+        // refused, naming the app id, which no one may drop.
+        let (c, b) = approve("alice", &without_both, "n-egress-3");
+        assert_eq!(
+            err(handle_promote_pending(h, 1, Some(b), &c)),
+            format!("pending profile is missing required OID {APP_ID_OID_STR}: required_oids are append/strengthen-only")
+        );
+        // The owner's bound approval of exactly this profile: promoted, and the
+        // key's log names the dropped OID.
+        let (c, b) = approve("alice", &without_egress, "n-egress-4");
+        assert!(matches!(
+            handle_promote_pending(h, 0, Some(b), &c),
+            VaultResponse::PendingProfilePromoted { policy_version: 2 }
+        ));
+        let r: KeyRecord = serde_json::from_slice(&raw_record(h).unwrap()).unwrap();
+        assert_eq!(r.policy.principals.tees.len(), 2);
+        assert_eq!(crate::policy::key_required_oids(&r.policy), vec![APP_ID_OID_STR.to_string()]);
+        match handle_read_audit(h, 0, 0, &ctx("alice")) {
+            VaultResponse::AuditLog { entries, .. } => {
+                let last = entries.last().unwrap();
+                assert_eq!(last.op, "PromotePendingProfile");
+                assert!(last.reason.contains(&format!("owner dropped required OID {APP_NETWORK_EGRESS_OID_STR}")), "{}", last.reason);
+            }
+            other => panic!("{}", serde_json::to_string(&other).unwrap()),
+        }
+    }
+
+    #[test]
+    fn an_owner_rule_without_a_step_up_never_drops_the_egress_oid() {
+        use crate::types::{AttestationProfile, Measurement, OidRequirement, PendingProfile};
+        use enclave_os_common::oids::APP_NETWORK_EGRESS_OID_STR;
+        init();
+        let h = "users/alice/egress-unbound";
+        let prof = |rtmr1: &str, oids: &[&str]| AttestationProfile {
+            name: rtmr1.into(),
+            measurements: vec![Measurement::Tdx { mrtd: "aa".repeat(48), rtmr1: rtmr1.repeat(48), rtmr2: "cc".repeat(48) }],
+            attestation_servers: vec![crate::types::AttestationServer {
+                url: "https://as.privasys.org/verify".into(),
+                pinned_spki_sha256_hex: None,
+            }],
+            required_oids: oids.iter().map(|o| OidRequirement { oid: (*o).into(), value: "01".into() }).collect(),
+            acceptable_tcb_statuses: None,
+            allowed_platform_ids: Vec::new(),
+        };
+        let mut policy = alice_policy(serde_json::json!([
+            {"ops": ["PromoteProfile"], "principals": ["Owner"], "requires": []}
+        ]));
+        policy.principals.tees = vec![Principal::Tee(prof("b1", &[APP_NETWORK_EGRESS_OID_STR]))];
+        let mut record = KeyRecord {
+            handle: h.into(),
+            key_type: KeyType::Aes256GcmKey,
+            exportable: false,
+            material: vec![42; 32],
+            public_key: None,
+            policy,
+            policy_version: 1,
+            created_at: NOW - 10,
+            expires_at: NOW + 1000,
+            pending_profiles: vec![PendingProfile {
+                id: 0,
+                profile: prof("b2", &[]),
+                staged_at: NOW,
+                staged_by_sub: "platform".into(),
+                staged_by_platform: true,
+            }],
+            audit_next_seq: 0,
+            next_pending_id: 1,
+            carry_freeze: None,
+            carry_freezes_started: Vec::new(),
+            threshold_vaults: Vec::new(),
+            key_check: None,
+            renewed_in_place_from: None,
+            created_by_owner_approval: false,
+            pending_creation: None,
+            creator: None,
+            carried_from: None,
+        };
+        audit_and_save(&mut record, "CreateKey", "oidc:alice", AuditDecision::Allowed, "").unwrap();
+        assert_eq!(
+            err(handle_promote_pending(h, 0, None, &ctx("alice"))),
+            format!("pending profile is missing required OID {APP_NETWORK_EGRESS_OID_STR}: required_oids are append/strengthen-only")
+        );
+    }
+
     // ---- Pinned wallet holders (wire formats §13) ---------------------------
 
     use crate::types::{Condition, PrincipalRef};

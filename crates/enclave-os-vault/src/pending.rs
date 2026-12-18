@@ -294,22 +294,19 @@ pub(crate) fn handle_promote_pending(
         }
     });
 
-    if let Err(e) = evaluate_op(
+    let stepped_up = match crate::policy::evaluate_op_step_up(
         &record.policy,
         Operation::PromoteProfile,
         handle,
         ctx,
         op_binding.as_ref(),
     ) {
-        let _ = audit_denial(ctx, 
-            &mut record,
-            "PromotePendingProfile",
-            &caller,
-            AuditDecision::Denied,
-            &e,
-        );
-        return VaultResponse::Error(e);
-    }
+        Ok(s) => s,
+        Err(e) => {
+            let _ = audit_denial(ctx, &mut record, "PromotePendingProfile", &caller, AuditDecision::Denied, &e);
+            return VaultResponse::Error(e);
+        }
+    };
 
     let pos = match pos_opt {
         Some(p) => p,
@@ -328,12 +325,23 @@ pub(crate) fn handle_promote_pending(
     // Append/strengthen-only: a promoted measurement must still carry every OID the
     // key already enforces, so a staged profile cannot silently downgrade an MR_APP
     // key to MR_ENCLAVE by omitting the app-id at 3.6. See the MR_APP sealing design.
-    let missing_oid: Option<String> = {
-        let established = crate::policy::key_required_oids(&record.policy);
-        let promoted = &record.pending_profiles[pos].profile.required_oids;
-        established
-            .into_iter()
-            .find(|oid| !promoted.iter().any(|r| &r.oid == oid))
+    //
+    // One exception, the owner's to make: the network egress rules (5.3) may be
+    // dropped, but only by the key's OWNER whose granting rule holds a WebAuthn
+    // step-up, which was just checked as a single-use binding v2 on op
+    // `promote` with this exact profile's digest as target. A manager, a
+    // rule without a step-up, and the auto-migrate path never drop it.
+    let (droppable, refused) =
+        crate::policy::missing_required_oids(&record.policy, &record.pending_profiles[pos].profile);
+    let owner_bound = stepped_up
+        && matches!(
+            crate::policy::resolve_caller(&record.policy, ctx),
+            Some((_, crate::policy::CallerRole::Owner))
+        );
+    let (missing_oid, dropped): (Option<String>, Vec<String>) = match refused.into_iter().next() {
+        Some(oid) => (Some(oid), Vec::new()),
+        None if !droppable.is_empty() && !owner_bound => (droppable.first().cloned(), Vec::new()),
+        None => (None, droppable),
     };
     // Profiles staged before the stage-time check are refused here too.
     if let Err(e) = crate::policy::keeps_key_trust(&record.pending_profiles[pos].profile, &record.policy) {
@@ -378,7 +386,16 @@ pub(crate) fn handle_promote_pending(
         "PromotePendingProfile",
         &caller,
         AuditDecision::Allowed,
-        &format!("id={} -> tees[{}]", pending_id, new_tee_idx),
+        &if dropped.is_empty() {
+            format!("id={} -> tees[{}]", pending_id, new_tee_idx)
+        } else {
+            format!(
+                "id={} -> tees[{}]; owner dropped required OID {}",
+                pending_id,
+                new_tee_idx,
+                dropped.join(",")
+            )
+        },
     ) {
         return e;
     }
