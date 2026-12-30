@@ -11,7 +11,7 @@ The vault's own code writes these files, and its tests check that the code still
 | `credential_vectors.json` | enclave-vaults-client `go/vault/testdata/credential_vectors.json` |
 | `holder_vectors.json` | identity-platform `wallet/src/__tests__/fixtures/vault-holder-vectors.json` |
 
-The pins (`VAULT_COMMIT`) are in enclave-vaults-client `.github/workflows/test.yml` and identity-platform `.github/workflows/build-idp.yaml`.
+The pins (`VAULT_COMMIT`) are in enclave-vaults-client `.github/workflows/test.yml`, and in identity-platform `.github/workflows/build-idp.yaml` and `.github/workflows/build-wallet.yaml`, which move together.
 
 `crates/enclave-os-wasm/src/vaultkey.rs` also repeats the `billing_id_implicit_v0` values of `v2_vectors.json`.
 
