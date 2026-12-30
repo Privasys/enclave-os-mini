@@ -97,7 +97,8 @@ fn ct_eq(a: &[u8; KEK_SIZE], b: &[u8; KEK_SIZE]) -> bool {
 }
 
 /// A renewal switches to `new_handle` only when it holds the KEK `old_handle`
-/// holds. A fresh create splits the old KEK, so they match; a retried
+/// holds. A fresh create splits the old KEK, so they match (which says
+/// nothing about the vaults: see [`check_read_back`]); a retried
 /// renewal reconstructs what the first attempt created, so they match too.
 /// Anything else (the handle was created earlier with other material) is
 /// refused, before the app is moved onto a key that cannot read its data.
@@ -114,6 +115,91 @@ pub fn check_renewed(
             "renew: {new_handle} holds a different key than {old_handle}; not switching to it"
         ))
     }
+}
+
+// ===========================================================================
+//  Read-back: what the vaults return is the KEK in use
+// ===========================================================================
+
+/// How many vaults must return their share in a read-back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadBack {
+    /// A first creation: a quorum. No data depends on the key yet.
+    Quorum,
+    /// A key that replaces another: every vault of the group, so the old
+    /// generation is not given up for one that lacks a share.
+    Every,
+}
+
+/// Check what the vaults returned for `handle` against `expected`, the KEK
+/// this enclave holds. `answers` has one entry per vault: its name, and its
+/// share payload or why there is none.
+///
+/// A create's acknowledgement does not show that a vault stored its share,
+/// nor that it will return it. Each returned share is therefore checked, not
+/// only a quorum of them: together with `threshold - 1` others it must give
+/// `expected`. One wrong, foreign or repeated share refuses the key.
+///
+/// Returns the vaults that gave no share, each with its reason: always empty
+/// for [`ReadBack::Every`].
+pub fn check_read_back(
+    handle: &str,
+    expected: &[u8; KEK_SIZE],
+    threshold: usize,
+    answers: &[(String, Result<Vec<u8>, String>)],
+    need: ReadBack,
+) -> Result<Vec<String>, String> {
+    let mut by_gen: Vec<(String, Vec<Share>)> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for (vault, answer) in answers {
+        match answer {
+            Ok(payload) => {
+                let (gen, share) = decode_share(payload)
+                    .map_err(|e| format!("vaultkey: read-back of {handle}: {vault}: {e}"))?;
+                push_share(&mut by_gen, gen, share);
+            }
+            Err(e) => missing.push(format!("{vault}: {e}")),
+        }
+    }
+    let held = answers.len() - missing.len();
+    let needed = match need {
+        ReadBack::Quorum => threshold,
+        ReadBack::Every => answers.len().max(threshold),
+    };
+    if threshold < 2 || held < needed {
+        return Err(format!(
+            "vaultkey: read-back of {handle}: {held} of {} vaults returned a share, {needed} needed ({})",
+            answers.len(),
+            missing.join("; ")
+        ));
+    }
+    let shares = match by_gen.as_slice() {
+        [(_, shares)] => shares,
+        _ => {
+            return Err(format!(
+                "vaultkey: read-back of {handle}: the vaults hold shares of different generations"
+            ))
+        }
+    };
+    // Distinct over the whole set: the windows below only see neighbours.
+    let mut seen = [false; 256];
+    for s in shares {
+        if core::mem::replace(&mut seen[usize::from(s.x)], true) {
+            return Err(format!(
+                "vaultkey: read-back of {handle}: two vaults returned the same share number"
+            ));
+        }
+    }
+    // Every window of `threshold` shares, so each share is in at least one.
+    for window in shares.windows(threshold) {
+        let kek = to_kek(shamir_reconstruct(window)?)?;
+        if !ct_eq(&kek, expected) {
+            return Err(format!(
+                "vaultkey: read-back of {handle}: the vaults do not return the key this enclave holds"
+            ));
+        }
+    }
+    Ok(missing)
 }
 
 // ===========================================================================
@@ -454,6 +540,85 @@ mod tests {
         let m = [1u8; KEK_SIZE];
         assert!(new_generation(Some(&m), 1, 3).is_err());
         assert!(new_generation(Some(&m), 4, 3).is_err());
+    }
+
+    /// What 4 honest vaults return for a 2-of-4 split of `kek`.
+    fn answers(kek: &[u8; KEK_SIZE]) -> Vec<(String, Result<Vec<u8>, String>)> {
+        let g = new_generation(Some(kek), 2, 4).unwrap();
+        g.shares
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("vault-{i}"), Ok(encode_share(&g.generation, s))))
+            .collect()
+    }
+
+    #[test]
+    fn read_back_accepts_what_was_split() {
+        let kek = [7u8; KEK_SIZE];
+        for need in [ReadBack::Quorum, ReadBack::Every] {
+            assert!(check_read_back("h/v2", &kek, 2, &answers(&kek), need).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_vault_that_acknowledged_but_stored_nothing_is_found() {
+        let kek = [7u8; KEK_SIZE];
+        let mut a = answers(&kek);
+        a[2].1 = Err("key not found".into());
+        let err = check_read_back("h/v2", &kek, 2, &a, ReadBack::Every).unwrap_err();
+        assert!(err.contains("vault-2") && err.contains("3 of 4"), "{err}");
+        // A first creation needs a quorum only, and names who lacks a share.
+        let missing = check_read_back("h/v1", &kek, 2, &a, ReadBack::Quorum).unwrap();
+        assert_eq!(missing, ["vault-2: key not found"]);
+        a[0].1 = Err("key not found".into());
+        a[1].1 = Err("key not found".into());
+        assert!(check_read_back("h/v1", &kek, 2, &a, ReadBack::Quorum).is_err());
+        for x in a.iter_mut() {
+            x.1 = Err("key not found".into());
+        }
+        assert!(check_read_back("h/v1", &kek, 2, &a, ReadBack::Quorum).is_err());
+        assert!(check_read_back("h/v1", &kek, 2, &[], ReadBack::Every).is_err());
+    }
+
+    #[test]
+    fn one_altered_share_is_found_wherever_it_is() {
+        let kek = [7u8; KEK_SIZE];
+        for which in 0..4 {
+            for need in [ReadBack::Quorum, ReadBack::Every] {
+                let mut a = answers(&kek);
+                let p = a[which].1.as_mut().unwrap();
+                let last = p.len() - 1;
+                p[last] ^= 1;
+                assert!(check_read_back("h/v2", &kek, 2, &a, need).is_err(), "vault {which}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_back_refuses_another_key_generation_or_repeated_share() {
+        let kek = [7u8; KEK_SIZE];
+        let a = answers(&kek);
+        assert!(check_read_back("h/v2", &[8u8; KEK_SIZE], 2, &a, ReadBack::Every).is_err());
+        // The same KEK split again is another generation: its shares do not mix.
+        let mut mixed = answers(&kek);
+        mixed[3] = a[3].clone();
+        assert!(check_read_back("h/v2", &kek, 2, &mixed, ReadBack::Quorum).is_err());
+        // A repeated share, next to its copy or not.
+        for i in 0..4 {
+            for j in 0..4 {
+                if i == j {
+                    continue;
+                }
+                for need in [ReadBack::Quorum, ReadBack::Every] {
+                    let mut twice = answers(&kek);
+                    twice[i].1 = twice[j].1.clone();
+                    assert!(check_read_back("h/v2", &kek, 2, &twice, need).is_err(), "{i} = {j}");
+                }
+            }
+        }
+        let mut short = answers(&kek);
+        short[1].1 = Ok(std::vec![1u8; 4]);
+        assert!(check_read_back("h/v2", &kek, 2, &short, ReadBack::Every).is_err());
     }
 
     #[test]

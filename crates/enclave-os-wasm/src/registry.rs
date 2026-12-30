@@ -232,6 +232,14 @@ fn resolve_vault_backed_key(
     // not a first boot.
     let (kek, origin) =
         vaultkey::resolve_or_provision(&cfg, &vb.handle, &vb.grant, code_hash, app_id_slice, None, None)?;
+    // A key created just now protects nothing yet: before it does, the vaults
+    // must return it. A failure leaves the key in place, and the next load
+    // reconstructs it or fails the same way.
+    if origin == crate::kek_material::KeyOrigin::Created {
+        vaultkey::read_back(
+            &cfg, &vb.handle, code_hash, app_id_slice, &kek, crate::kek_material::ReadBack::Quorum,
+        )?;
+    }
     // The direct-TLS branch comes from the KEK, the secret the vaults hold,
     // never from the DEK: the DEK is generated afresh whenever the host-side
     // wrapped blob is missing (a new KV directory), so an account derived from
@@ -537,6 +545,15 @@ fn rotate_vault_backed_key(
             ));
         }
     }
+
+    // Until here new_kek may only be the copy this enclave split. The vaults
+    // must return it, all of them, before the app moves to it and the old
+    // generation can go: if not, the app stays on the old handle. After the
+    // source check above, because a key that was read can no longer be
+    // discarded. Also on a retry that found the handle: it may lack a share.
+    vaultkey::read_back(
+        new_cfg, new_handle, code_hash, app_id_slice, &new_kek, crate::kek_material::ReadBack::Every,
+    )?;
 
     // The new generation's derived direct-TLS branch. It is used only by an
     // app with no stored branch yet (lasting_direct_branch): the ACME account

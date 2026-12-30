@@ -36,8 +36,8 @@ use enclave_os_egress::{
 use enclave_os_common::hex::hex_decode;
 
 use crate::kek_material::{
-    best_group, decode_share, encode_share, new_generation, push_share, shamir_reconstruct,
-    to_kek, KeyOrigin, Share,
+    best_group, check_read_back, decode_share, encode_share, new_generation, push_share,
+    shamir_reconstruct, to_kek, KeyOrigin, ReadBack, Share,
 };
 pub use crate::kek_material::KEK_SIZE;
 
@@ -1198,6 +1198,46 @@ pub fn discover(mgmt_url: &str, environment: &str) -> Result<VaultConfig, String
         oidc_issuer: con.oidc_issuer.clone(),
         acceptable_tcb_statuses: con.acceptable_tcb_statuses.clone(),
     })
+}
+
+/// Read `handle` back from every vault of `cfg` and check that what they
+/// return is `kek` (see [`check_read_back`]). Called after every create,
+/// before anything is made to depend on the key: [`resolve_or_provision`]
+/// returns a created KEK from memory, so it says nothing about the vaults.
+///
+/// It reads the key, after which the vaults no longer accept a
+/// [`discard_carry`]: call it after the last point that may discard.
+pub fn read_back(
+    cfg: &VaultConfig,
+    handle: &str,
+    code_hash: &[u8],
+    app_id: Option<&[u8]>,
+    kek: &[u8; KEK_SIZE],
+    need: ReadBack,
+) -> Result<(), String> {
+    refuse_duplicate_endpoints(&cfg.endpoints)?;
+    let root_store = root_store_from_der(cfg.ca_roots_der.iter().cloned())
+        .map_err(|e| format!("vaultkey: bad CA roots: {e}"))?;
+    let policy = build_ratls_policy(cfg, code_hash, app_id)?;
+    let read = |ep: &String| {
+        call_vault(ep, &VaultRequest::ExportKey { handle: handle.into() }, &root_store, &policy)
+    };
+    let answers: Vec<(String, Result<Vec<u8>, String>)> = cfg
+        .endpoints
+        .iter()
+        // One retry, as for a create: a failed dial says nothing about the key.
+        .map(|ep| (ep.clone(), read(ep).or_else(|_| read(ep))))
+        .collect();
+    let missing = check_read_back(handle, kek, cfg.threshold(), &answers, need)?;
+    if !missing.is_empty() {
+        enclave_os_common::enclave_log_error!(
+            "vaultkey: {handle} is in use, but {} of {} vaults returned no share: {}",
+            missing.len(),
+            cfg.endpoints.len(),
+            missing.join("; ")
+        );
+    }
+    Ok(())
 }
 
 /// Resolve the KEK from the constellation, CREATING it on first boot with the

@@ -310,6 +310,18 @@ fn fetch_vault_ck(cfg: &RaftVaultConfig) -> Result<[u8; 32], String> {
         vaultkey::confirm_own_creator(&vcfg, &cfg.handle, &code_hash, cfg.app_id.as_deref())
             .map_err(|e| format!("cluster credential: {e}"))?;
     }
+    // Created just now: the vaults must return it before the cluster uses it.
+    if origin == enclave_os_wasm::kek_material::KeyOrigin::Created {
+        vaultkey::read_back(
+            &vcfg,
+            &cfg.handle,
+            &code_hash,
+            cfg.app_id.as_deref(),
+            &ck,
+            enclave_os_wasm::kek_material::ReadBack::Quorum,
+        )
+        .map_err(|e| format!("cluster credential: {e}"))?;
+    }
     Ok(ck)
 }
 
