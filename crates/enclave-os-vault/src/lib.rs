@@ -903,6 +903,23 @@ mod tombstone_tests {
         assert_eq!(err(handle_get_info("users/alice/never", &ctx("alice"))), "key not found");
     }
 
+    /// Clients match this exact text: the Go client's IsKeyNotFound, and
+    /// callers that look on every vault for a key before they create it. With
+    /// any other text a renewal would stop, and keys expire. Change it only
+    /// together with them.
+    #[test]
+    fn a_handle_that_holds_no_key_is_not_found_in_these_words() {
+        let live = "users/alice/held";
+        put_key(live);
+        let never = "users/alice/never-held";
+        for who in ["alice", "bob"] {
+            assert_eq!(err(handle_export(never, None, &ctx(who))), "key not found");
+            assert_eq!(err(handle_get_info(never, &ctx(who))), "key not found");
+        }
+        // A key that is there but not the caller's is never "not found".
+        assert_ne!(err(handle_export(live, None, &ctx("bob"))), "key not found");
+    }
+
     #[test]
     fn a_successor_deleted_here_does_not_pass_for_one_elsewhere() {
         let old = "users/alice/t6-old";
