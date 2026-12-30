@@ -903,12 +903,13 @@ mod tombstone_tests {
         assert_eq!(err(handle_get_info("users/alice/never", &ctx("alice"))), "key not found");
     }
 
-    /// Clients match this exact text: the Go client's IsKeyNotFound, and
-    /// callers that look on every vault for a key before they create it. With
-    /// any other text a renewal would stop, and keys expire. Change it only
-    /// together with them.
+    /// Clients match these texts: "key not found" exactly (the Go client's
+    /// IsKeyNotFound, and callers that look on every vault for a key before
+    /// they create it), and the start "key deleted at " (a renewal passes over
+    /// a deleted next handle). With any other text a renewal would stop, and
+    /// keys expire. Change them only together with the clients.
     #[test]
-    fn a_handle_that_holds_no_key_is_not_found_in_these_words() {
+    fn a_missing_and_a_deleted_key_are_refused_in_these_words() {
         let live = "users/alice/held";
         put_key(live);
         let never = "users/alice/never-held";
@@ -918,6 +919,17 @@ mod tombstone_tests {
         }
         // A key that is there but not the caller's is never "not found".
         assert_ne!(err(handle_export(live, None, &ctx("bob"))), "key not found");
+
+        let gone = "users/alice/held-then-deleted";
+        put_key(gone);
+        deleted(gone);
+        let e = err(handle_export(gone, None, &ctx("alice")));
+        assert!(e.starts_with("key deleted at "), "{e}");
+        // Key info answers a principal with the tombstone, not with a text.
+        assert!(matches!(handle_get_info(gone, &ctx("alice")), VaultResponse::KeyTombstone { .. }));
+        // Anyone else is told neither: not deleted, not missing.
+        let e = err(handle_export(gone, None, &ctx("bob")));
+        assert!(!e.starts_with("key deleted") && e != "key not found", "{e}");
     }
 
     #[test]
